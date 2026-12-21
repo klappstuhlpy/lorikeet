@@ -64,4 +64,6 @@ fn software_fallback_encodes() {
     assert!(out[0].is_keyframe);
     assert_eq!(out[0].pts, Duration::ZERO);
     assert_eq!(enc.avcc_config()[0], 1);
+    let n = out.len() + enc.flush().unwrap().len();
+    assert_eq!(n, 30, "flush returns the frames still in the software MFT");
 }

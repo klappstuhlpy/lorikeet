@@ -108,19 +108,25 @@ enum Step {
     Idle,
 }
 
-/// Polls `step` (1 ms sleeps while idle) until it reports [`Step::Done`], an error, or
-/// `timeout` elapses ([`EncodeError::Timeout`]).
-// ponytail: 1 ms polling; an IMFAsyncCallback (BeginGetEvent) would avoid the spin.
+/// While idle, `wait_for` only yields for this long before it starts sleeping, so a hardware
+/// encoder that answers within a few ms is not delayed by sleep granularity (up to ~15.6 ms
+/// on Windows without a high-resolution timer).
+const SPIN: Duration = Duration::from_millis(2);
+
+/// Polls `step` until it reports [`Step::Done`], an error, or `timeout` elapses
+/// ([`EncodeError::Timeout`]). Idle polls yield for the first [`SPIN`], then sleep 1 ms.
+// ponytail: polling; an IMFAsyncCallback (BeginGetEvent) would avoid it entirely.
 fn wait_for(
     timeout: Duration,
     mut step: impl FnMut() -> Result<Step, EncodeError>,
 ) -> Result<(), EncodeError> {
-    let deadline = Instant::now() + timeout;
+    let start = Instant::now();
     loop {
         match step()? {
             Step::Done => return Ok(()),
             Step::Progress => continue,
-            Step::Idle if Instant::now() >= deadline => return Err(EncodeError::Timeout),
+            Step::Idle if start.elapsed() >= timeout => return Err(EncodeError::Timeout),
+            Step::Idle if start.elapsed() < SPIN => std::thread::yield_now(),
             Step::Idle => std::thread::sleep(Duration::from_millis(1)),
         }
     }
@@ -131,6 +137,7 @@ fn wait_for(
 enum Event {
     NeedInput,
     HaveOutput,
+    DrainComplete,
     Other,
 }
 
@@ -146,6 +153,7 @@ fn classify(ty: MF_EVENT_TYPE, status: windows::core::HRESULT) -> Result<Event, 
     Ok(match ty {
         t if t == METransformNeedInput => Event::NeedInput,
         t if t == METransformHaveOutput => Event::HaveOutput,
+        t if t == METransformDrainComplete => Event::DrainComplete,
         _ => Event::Other,
     })
 }
@@ -187,6 +195,9 @@ pub struct Encoder {
     first_pts: Option<Duration>,
     last_pts: Option<Duration>,
     force_keyframe: bool,
+    /// Output not yet returned to the caller (survives a failed `encode`).
+    pending: Vec<Encoded>,
+    drained: bool,
     sps: Vec<u8>,
     pps: Vec<u8>,
 }
@@ -306,6 +317,8 @@ impl Encoder {
             first_pts: None,
             last_pts: None,
             force_keyframe: false,
+            pending: Vec::new(),
+            drained: false,
             sps: Vec::new(),
             pps: Vec::new(),
         };
@@ -341,30 +354,35 @@ impl Encoder {
         avcc_record(&self.sps, &self.pps)
     }
 
-    /// Encodes one frame. May return zero packets (encoder still busy) or several.
+    /// Encodes one frame. May return zero packets (encoder still busy) or several, including
+    /// packets produced during an earlier call that failed.
+    ///
+    /// On `Err(Timeout)` the frame was not submitted; the encoder stays usable and output
+    /// already produced is kept for the next successful call. A skipped frame leaves no gap in
+    /// the bitstream (it was simply never encoded), so no keyframe is needed for that; after
+    /// other errors call [`Encoder::request_keyframe`] or recreate the encoder.
+    /// Frames still inside the MFT at stream end are only returned by [`Encoder::flush`].
     pub fn encode(&mut self, f: &Frame) -> Result<Vec<Encoded>, EncodeError> {
         let first = *self.first_pts.get_or_insert(f.pts);
         let mut pts = f.pts.saturating_sub(first);
         if let Some(last) = self.last_pts.filter(|&l| pts <= l) {
             pts = last + Duration::from_secs(1) / self.cfg.fps;
         }
-        self.last_pts = Some(pts);
         let sample = self.input_sample(f, pts)?;
 
-        let mut out = Vec::new();
         if let Some(events) = self.mft.events.clone() {
             wait_for(ENCODER_WAIT, || {
                 if self.need_input > 0 {
                     return Ok(Step::Done);
                 }
-                self.pump(&events, &mut out)
+                self.pump(&events)
             })?;
             self.process_input(&sample)?;
             self.need_input -= 1;
             // Give the MFT a moment to return this frame; drain everything already queued.
-            let before = out.len();
-            let r = wait_for(OUTPUT_WAIT, || match self.pump(&events, &mut out)? {
-                Step::Idle if out.len() > before => Ok(Step::Done),
+            let before = self.pending.len();
+            let r = wait_for(OUTPUT_WAIT, || match self.pump(&events)? {
+                Step::Idle if self.pending.len() > before => Ok(Step::Done),
                 s => Ok(s),
             });
             match r {
@@ -373,9 +391,41 @@ impl Encoder {
             }
         } else {
             self.process_input(&sample)?;
-            while self.pull(&mut out)? {}
+            while self.pull()? {}
         }
-        Ok(out)
+        self.last_pts = Some(pts);
+        Ok(std::mem::take(&mut self.pending))
+    }
+
+    /// Drains the encoder: returns every frame still in flight (plus any kept from a failed
+    /// call). Bounded by [`ENCODER_WAIT`]. The encoder accepts new frames afterwards.
+    pub fn flush(&mut self) -> Result<Vec<Encoded>, EncodeError> {
+        // SAFETY: plain COM call.
+        unsafe {
+            self.mft
+                .transform
+                .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, self.mft.in_id as usize)
+        }?;
+        if let Some(events) = self.mft.events.clone() {
+            self.drained = false;
+            wait_for(ENCODER_WAIT, || {
+                if self.drained {
+                    return Ok(Step::Done);
+                }
+                self.pump(&events)
+            })?;
+            // A drained async MFT (NVENC at least) asks for input again only after a new
+            // start-of-stream notification.
+            // SAFETY: plain COM call.
+            unsafe {
+                self.mft
+                    .transform
+                    .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+            }?;
+        } else {
+            while self.pull()? {}
+        }
+        Ok(std::mem::take(&mut self.pending))
     }
 
     /// The next encoded frame will be an IDR.
@@ -407,11 +457,7 @@ impl Encoder {
     }
 
     /// Handles at most one queued event of an async MFT, never blocking.
-    fn pump(
-        &mut self,
-        events: &IMFMediaEventGenerator,
-        out: &mut Vec<Encoded>,
-    ) -> Result<Step, EncodeError> {
+    fn pump(&mut self, events: &IMFMediaEventGenerator) -> Result<Step, EncodeError> {
         // SAFETY: plain COM call.
         let ev = match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
             Ok(ev) => ev,
@@ -423,15 +469,16 @@ impl Encoder {
         match classify(MF_EVENT_TYPE(ty as i32), status)? {
             Event::NeedInput => self.need_input += 1,
             Event::HaveOutput => {
-                self.pull(out)?;
+                self.pull()?;
             }
+            Event::DrainComplete => self.drained = true,
             Event::Other => {}
         }
         Ok(Step::Progress)
     }
 
     /// One `ProcessOutput`. Returns false when the MFT needs more input.
-    fn pull(&mut self, out: &mut Vec<Encoded>) -> Result<bool, EncodeError> {
+    fn pull(&mut self) -> Result<bool, EncodeError> {
         let t = self.mft.transform.clone();
         loop {
             let mut buf = [MFT_OUTPUT_DATA_BUFFER {
@@ -453,7 +500,7 @@ impl Encoder {
             match r {
                 Ok(()) => {
                     if let Some(s) = sample {
-                        self.collect(&s, out)?;
+                        self.collect(&s)?;
                     }
                     return Ok(true);
                 }
@@ -470,7 +517,7 @@ impl Encoder {
         }
     }
 
-    fn collect(&mut self, s: &IMFSample, out: &mut Vec<Encoded>) -> Result<(), EncodeError> {
+    fn collect(&mut self, s: &IMFSample) -> Result<(), EncodeError> {
         // SAFETY: the buffer is locked for the duration of the copy only.
         let data = unsafe {
             let b = s.ConvertToContiguousBuffer()?;
@@ -487,7 +534,7 @@ impl Encoder {
         self.take_parameter_sets(&data);
         let (nals_avcc, is_keyframe) = frame_nals(&data);
         if !nals_avcc.is_empty() {
-            out.push(Encoded {
+            self.pending.push(Encoded {
                 nals_avcc,
                 is_keyframe,
                 pts: Duration::from_nanos(time * 100),
@@ -1092,6 +1139,25 @@ mod tests {
     }
 
     #[test]
+    fn wait_for_notices_quick_readiness_without_a_sleep_tick() {
+        // Ready 1 ms in: inside the yield-only window, so no 1 ms (or 15.6 ms) sleep overshoot.
+        let start = Instant::now();
+        let mut polls = 0u32;
+        wait_for(Duration::from_secs(1), || {
+            polls += 1;
+            Ok(if start.elapsed() >= Duration::from_millis(1) {
+                Step::Done
+            } else {
+                Step::Idle
+            })
+        })
+        .unwrap();
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(10), "{took:?}");
+        assert!(polls > 2, "yield phase polls repeatedly ({polls})");
+    }
+
+    #[test]
     fn wait_for_returns_done_and_keeps_polling_on_progress() {
         let mut n = 0;
         let r = wait_for(Duration::from_millis(10), || {
@@ -1129,8 +1195,9 @@ mod tests {
         );
         assert_eq!(
             classify(METransformDrainComplete, S_OK).unwrap(),
-            Event::Other
+            Event::DrainComplete
         );
+        assert_eq!(classify(METransformMarker, S_OK).unwrap(), Event::Other);
     }
 
     #[test]

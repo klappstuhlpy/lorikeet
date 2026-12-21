@@ -330,3 +330,36 @@ fn with_device_shares_the_callers_device() {
         .collect();
     assert!(out.first().is_some_and(|p| p.is_keyframe));
 }
+
+#[test]
+fn flush_returns_every_frame_and_encoder_keeps_working() {
+    let mut enc = Encoder::new(cfg(1280, 720)).unwrap();
+    let dev = enc.device().clone();
+    let mut out = Vec::new();
+    for i in 0..20 {
+        out.extend(enc.encode(&frame(&dev, 1280, 720, i)).unwrap());
+    }
+    out.extend(enc.flush().unwrap());
+    assert_eq!(
+        out.len(),
+        20,
+        "every submitted frame comes back after flush"
+    );
+    assert!(
+        enc.flush().unwrap().is_empty(),
+        "second flush has nothing left"
+    );
+    let mut more = Vec::new();
+    for i in 20..25 {
+        more.extend(enc.encode(&frame(&dev, 1280, 720, i)).unwrap());
+    }
+    more.extend(enc.flush().unwrap());
+    assert_eq!(more.len(), 5, "encoder accepts frames after a flush");
+    assert!(out
+        .iter()
+        .chain(&more)
+        .map(|p| p.pts)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .all(|w| w[0] < w[1]));
+}
