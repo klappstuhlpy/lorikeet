@@ -34,7 +34,7 @@ Session::send_audio ──UDP RTP──► Apple TV ◄────────�
 `mirror_notify` in `lorikeet-cli` runs the loop:
 
 - Idle desktops yield no capture frames, so the last frame is re-encoded at least once a second. Audio only is the same path with a black frame.
-- Keyframes at connect and every 2 s. A video write slower than 100 ms lowers the bitrate (floor 1000 kbit/s); it recovers after 5 s.
+- Keyframes at connect and every 2 s. A video write slower than 50 ms lowers the bitrate (floor 1000 kbit/s); it recovers after 5 s.
 - Loopback delivers nothing during silence, so silence is inserted when audio runs 100 ms behind. Buffered audio beyond 0.5 s is dropped rather than drifting.
 - `Controls` (atomics) carry pause and volume; pause repeats the last frame and mutes. A `NewSource` channel swaps the capture stream live; sources must live on the encoder's D3D11 device, and other sizes are letterboxed.
 
