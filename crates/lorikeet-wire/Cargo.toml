@@ -1,0 +1,9 @@
+[package]
+name = "lorikeet-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+plist = "1"
+thiserror = "2"
