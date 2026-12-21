@@ -1,0 +1,14 @@
+[package]
+name = "lorikeet-fairplay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "FairPlay SAP sender handshake (port of doubletake / playfair lineage)"
+
+[dependencies]
+aes = "0.8"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+rand = "0.8"
+thiserror = "2"
