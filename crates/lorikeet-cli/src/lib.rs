@@ -106,17 +106,28 @@ pub async fn mirror(
     let Video { encoder, first, mut frames } = video;
     let (width, height) = encoder.encode_size();
     log::debug!("encoder {} ({}), {width}x{height} at {} kbit/s", encoder.encoder_name(), if encoder.is_hardware() { "hardware" } else { "software" }, opts.bitrate_kbps);
-    let mut session = Session::connect(r, creds, VideoParams { width, height, fps: opts.fps }).await.map_err(|e| match e {
-        AirPlayError::Disconnected(d) => SendError::Disconnected(d),
-        e => SendError::AirPlay(e),
-    })?;
+    tokio::pin!(stop);
+    // Pairing, FairPlay and SETUP can take seconds; Ctrl-C must work there too. Dropping the
+    // half-built session aborts its background tasks and closes the control connection,
+    // which ends the session on the receiver (there is no session URI to TEARDOWN yet).
+    let connect = Session::connect(r, creds, VideoParams { width, height, fps: opts.fps });
+    let mut session = tokio::select! {
+        biased;
+        () = &mut stop => {
+            log::debug!("stopped while connecting");
+            return Ok(());
+        }
+        s = connect => s.map_err(|e| match e {
+            AirPlayError::Disconnected(d) => SendError::Disconnected(d),
+            e => SendError::AirPlay(e),
+        })?,
+    };
     log::debug!("session established");
     let mut v = VideoState::new(encoder, opts);
     let mut a = AudioPump { verbatim: opts.verbatim_alac, enabled: true, ..AudioPump::default() };
     v.frame(&mut session, first).await?;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tokio::pin!(stop);
     loop {
         tokio::select! {
             biased;

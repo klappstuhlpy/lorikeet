@@ -43,11 +43,13 @@ pub struct FakeOptions {
     pub reject_setup: bool,
     /// HAP error code `/pair-setup` answers with (1 = unavailable: the sender retries HKP 3).
     pub pair_setup_error: u8,
+    /// Hold the reply to the video SETUP this long (a slow receiver, for cancel tests).
+    pub video_setup_delay: Duration,
 }
 
 impl Default for FakeOptions {
     fn default() -> Self {
-        Self { core_utils: true, reject_setup: false, pair_setup_error: 1 }
+        Self { core_utils: true, reject_setup: false, pair_setup_error: 1, video_setup_delay: Duration::ZERO }
     }
 }
 
@@ -274,6 +276,9 @@ async fn serve_control(s: Arc<Shared>, mut io: TcpStream) {
     while let Ok(req) = read_message(&mut io, &mut hap, &mut raw, &mut plain, decode_request).await {
         let mut encrypt_after = None;
         let (status, body) = handle(&s, &req, &mut verify, &mut encrypt_after);
+        if req.method == "SETUP" && s.stats.lock().unwrap().log.last().is_some_and(|l| l == "SETUP video") {
+            tokio::time::sleep(s.opts.video_setup_delay).await;
+        }
         if write_message(&mut io, &mut hap, &reply(&req, status, &body)).await.is_err() {
             return;
         }
