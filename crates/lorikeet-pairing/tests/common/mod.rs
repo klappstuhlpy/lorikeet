@@ -13,7 +13,10 @@ use num_bigint::BigUint;
 use sha2::{Digest, Sha512};
 use x25519_dalek::{PublicKey, StaticSecret};
 
-pub const RECEIVER_ID: &str = "C8:D0:83:00:11:22";
+/// mDNS deviceid the user picked (store key).
+pub const DEVICE_ID: &str = "C8:D0:83:00:11:22";
+/// HAP accessory identifier the fake proves in M6/V2 (Apple TV may use its `pi` UUID).
+pub const ACCESSORY_ID: &str = "6E1A2B3C-4D5E-4F60-8172-93A4B5C6D7E8";
 const N_HEX: &str = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3BE39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA051015728E5A8AAAC42DAD33170D04507A33A85521ABDF1CBA64ECFB850458DBEF0A8AEA71575D060C7DB3970F85A6E1E4C7ABF5AE8CDB0933D71E8C94E04A25619DCEE3D2261AD2EE6BF12FFA06D98A0864D87602733EC86A64521F2B18177B200CBBE117577A615D6C770988C0BAD946E208E24FA074E5AB3143DB5BFCE0FD108E4B82D120A93AD2CAFFFFFFFFFFFFFFFF";
 
 type Tamper = Box<dyn FnMut(u8, Vec<u8>) -> Vec<u8>>;
@@ -22,6 +25,9 @@ pub struct FakeReceiver {
     pin: String,
     pub ltsk: SigningKey,
     pub tamper: Option<Tamper>,
+    /// Identifier sent in M6 and in pair-verify M2 (a rogue device can claim anything).
+    pub m6_id: Vec<u8>,
+    pub verify_id: Vec<u8>,
     pub posts: Vec<String>,
     salt: [u8; 16],
     b: BigUint,
@@ -83,6 +89,8 @@ impl FakeReceiver {
             pin: pin.into(),
             ltsk: SigningKey::from_bytes(&[0x42; 32]),
             tamper: None,
+            m6_id: ACCESSORY_ID.into(),
+            verify_id: ACCESSORY_ID.into(),
             posts: Vec::new(),
             salt: [0x5a; 16],
             b: BigUint::from_bytes_be(&[0x77; 32]),
@@ -154,7 +162,7 @@ impl FakeReceiver {
                 self.controller = Some((id, ltpk));
                 let ax = hkdf(&key, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
                 let our = self.ltsk.verifying_key().to_bytes();
-                let rid = RECEIVER_ID.as_bytes();
+                let rid = self.m6_id.as_slice();
                 let sig = self.ltsk.sign(&[&ax[..], rid, &our].concat()).to_bytes();
                 let sub = tlv8_encode(&[(1, rid.to_vec()), (3, our.to_vec()), (0x0a, sig.to_vec())]);
                 (6, tlv8_encode(&[(6, vec![6]), (5, seal(&enc_key, b"PS-Msg06", &sub))]))
@@ -172,7 +180,7 @@ impl FakeReceiver {
                 let server = PublicKey::from(&secret).to_bytes();
                 let shared = secret.diffie_hellman(&PublicKey::from(client)).to_bytes();
                 let key = hkdf(&shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
-                let rid = RECEIVER_ID.as_bytes();
+                let rid = self.verify_id.as_slice();
                 let sig = self.ltsk.sign(&[&server[..], rid, &client].concat()).to_bytes();
                 let sub = tlv8_encode(&[(1, rid.to_vec()), (0x0a, sig.to_vec())]);
                 self.verify = Some((server, client, shared));

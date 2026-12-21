@@ -261,9 +261,20 @@ async fn srp_exchange<T: Transport>(t: &mut T, password: &str, transient: bool) 
     Ok(srp.key)
 }
 
-/// Full PIN pair-setup. On any error nothing is returned, so nothing can be stored; the caller
+/// Full PIN pair-setup with the receiver the user chose (`expected_receiver_id`, e.g. the mDNS
+/// deviceid). The returned `receiver_id` is that id, never the one the device reports, so a LAN
+/// device cannot pick which stored entry it lands in. Save only after a successful
+/// [`pair_verify`]. On any error nothing is returned, so nothing can be stored; the caller
 /// may simply retry (a new SRP exchange starts from M1).
-pub async fn pair_setup_pin<T: Transport>(t: &mut T, pin: &str, controller_id: &str) -> Result<Credentials, PairError> {
+pub async fn pair_setup_pin<T: Transport>(
+    t: &mut T,
+    pin: &str,
+    controller_id: &str,
+    expected_receiver_id: &str,
+) -> Result<Credentials, PairError> {
+    if !valid_id(expected_receiver_id.as_bytes()) || !valid_id(controller_id.as_bytes()) {
+        return Err(PairError::Protocol("empty or control-character identifier"));
+    }
     if pin.is_empty() {
         return Err(PairError::BadPin);
     }
@@ -285,11 +296,17 @@ pub async fn pair_setup_pin<T: Transport>(t: &mut T, pin: &str, controller_id: &
     let plain = open(&enc, b"PS-Msg06", field(&m6, T_ENCRYPTED, "M6 encrypted data")?)?;
     let sub = decode(&plain)?;
     let rid = field(&sub, T_ID, "M6 identifier")?;
+    if !valid_id(rid) {
+        return Err(PairError::Protocol("M6 identifier empty or has control characters"));
+    }
     let peer_ltpk = key32(field(&sub, T_PUBKEY, "M6 public key")?, "M6 public key length")?;
     let acc_x = hkdf32(&key, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
     verify_sig(&peer_ltpk, &[&acc_x[..], rid, &peer_ltpk].concat(), field(&sub, T_SIGNATURE, "M6 signature")?)?;
-    let receiver_id = String::from_utf8(rid.to_vec()).map_err(|_| PairError::Protocol("M6 identifier not UTF-8"))?;
-    Ok(Credentials { receiver_id, controller_id: controller_id.to_owned(), ltsk: ltsk.to_bytes(), ltpk, peer_ltpk })
+    let accessory_id = String::from_utf8(rid.to_vec()).map_err(|_| PairError::Protocol("M6 identifier not UTF-8"))?;
+    Ok(Credentials {
+        receiver_id: expected_receiver_id.to_owned(),
+        accessory_id,
+        controller_id: controller_id.to_owned(), ltsk: ltsk.to_bytes(), ltpk, peer_ltpk })
 }
 
 /// Transient pair-setup (PIN "3939", nothing stored). The receiver is not authenticated.
@@ -314,8 +331,8 @@ pub async fn pair_verify<T: Transport>(t: &mut T, c: &Credentials) -> Result<Ses
     let key = hkdf32(&*shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
     let sub = decode(&open(&key, b"PV-Msg02", field(&m2, T_ENCRYPTED, "verify M2 encrypted data")?)?)?;
     let rid = field(&sub, T_ID, "verify M2 identifier")?;
-    if rid != c.receiver_id.as_bytes() {
-        return Err(PairError::Unauthenticated("receiver identifier differs from the paired one"));
+    if rid != c.accessory_id.as_bytes() {
+        return Err(PairError::IdMismatch);
     }
     verify_sig(&c.peer_ltpk, &[&server_pk[..], rid, &client_pk].concat(), field(&sub, T_SIGNATURE, "verify M2 signature")?)?;
     let id = c.controller_id.as_bytes();
@@ -325,4 +342,10 @@ pub async fn pair_verify<T: Transport>(t: &mut T, c: &Credentials) -> Result<Ses
     // An empty or state-less M4 is not a confirmation (doubletake hapPairVerify).
     reply(&t.post("/pair-verify", OCTETS, m3).await?, 4, PairError::NotPaired)?;
     Ok(session_keys(*shared, &*shared))
+}
+
+/// Identifiers must be non-empty UTF-8 without control characters (they are store keys and
+/// end up in the line-based keyring record).
+pub(crate) fn valid_id(id: &[u8]) -> bool {
+    std::str::from_utf8(id).is_ok_and(|s| !s.is_empty() && !s.chars().any(char::is_control))
 }

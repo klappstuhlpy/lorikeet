@@ -7,7 +7,7 @@ pub use hap::{
     control_keys, pair_pin_start, pair_setup_pin, pair_setup_transient, pair_verify, srp_client, SrpClientProof, HKP_LEGACY, HKP_SCREEN_CAPTURE, HKP_TRANSIENT,
     SCREEN_CAPTURE_ACL,
 };
-pub use store::{decode_credentials, encode_credentials, KeyringStore};
+pub use store::{decode_credentials, encode_credentials, may_replace, KeyringStore};
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -25,6 +25,8 @@ pub enum PairError {
     Unauthenticated(&'static str),
     #[error("malformed pairing reply: {0}")]
     Protocol(&'static str),
+    #[error("receiver identified itself as a different accessory than the paired one")]
+    IdMismatch,
     #[error("transport: {0}")]
     Transport(String),
 }
@@ -37,7 +39,11 @@ pub trait Transport {
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Credentials {
+    /// Store key: the device id the user chose (mDNS `deviceid`), never taken from the device's reply.
     pub receiver_id: String,
+    /// HAP accessory identifier the device proved in M6; pair-verify requires the same one.
+    /// Apple TV may report its `pi` UUID here rather than the deviceid MAC, so both are kept.
+    pub accessory_id: String,
     pub controller_id: String,
     pub ltsk: [u8; 32],
     pub ltpk: [u8; 32],
@@ -48,6 +54,7 @@ impl std::fmt::Debug for Credentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Credentials")
             .field("receiver_id", &self.receiver_id)
+            .field("accessory_id", &self.accessory_id)
             .field("controller_id", &self.controller_id)
             .finish_non_exhaustive()
     }
@@ -69,5 +76,7 @@ impl std::fmt::Debug for SessionKeys {
 
 pub trait CredentialStore {
     fn load(&self, id: &str) -> Option<Credentials>;
+    /// Must not replace an existing entry whose `peer_ltpk` differs; call `forget` first.
     fn save(&self, c: &Credentials);
+    fn forget(&self, id: &str);
 }
