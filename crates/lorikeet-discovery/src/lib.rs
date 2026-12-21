@@ -26,7 +26,11 @@ pub enum DiscoveryError {
 }
 
 fn hex(s: &str) -> Option<u64> {
-    u64::from_str_radix(s.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
+    u64::from_str_radix(
+        s.trim().trim_start_matches("0x").trim_start_matches("0X"),
+        16,
+    )
+    .ok()
 }
 
 /// `features` is "0xLOW,0xHIGH" (32-bit halves); a single value is just the low half.
@@ -40,7 +44,10 @@ fn parse_features(s: &str) -> Result<u64, DiscoveryError> {
 }
 
 fn clean(s: &str, max: usize) -> String {
-    s.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).take(max).collect()
+    s.chars()
+        .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+        .take(max)
+        .collect()
 }
 
 /// PIN/password rule: `pw=true`, or any `pin` key present, or `flags` bit 0x8
@@ -51,14 +58,25 @@ pub fn parse_airplay_txt(
     addrs: &[IpAddr],
     txt: &HashMap<String, String>,
 ) -> Result<Receiver, DiscoveryError> {
-    let id = clean(txt.get("deviceid").filter(|s| !s.is_empty()).ok_or(DiscoveryError::MissingKey("deviceid"))?, 64);
-    let features = txt.get("features").map(|s| parse_features(s)).transpose()?.unwrap_or(0);
+    let id = clean(
+        txt.get("deviceid")
+            .filter(|s| !s.is_empty())
+            .ok_or(DiscoveryError::MissingKey("deviceid"))?,
+        64,
+    );
+    let features = txt
+        .get("features")
+        .map(|s| parse_features(s))
+        .transpose()?
+        .unwrap_or(0);
     let flags = match txt.get("flags") {
         Some(f) => hex(f).ok_or_else(|| DiscoveryError::BadValue("flags", f.clone()))?,
         None => 0,
     };
     let requires_pin = flags & 0x8 != 0
-        || txt.get("pw").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        || txt
+            .get("pw")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
         || txt.contains_key("pin");
     let mut addrs = addrs.to_vec();
     addrs.sort_by_key(|a| a.is_ipv6());
@@ -108,7 +126,12 @@ pub async fn discover(timeout: Duration) -> Result<Vec<Receiver>, DiscoveryError
                     .iter()
                     .map(|p| (p.key().to_string(), p.val_str().to_string()))
                     .collect();
-                let name = info.get_fullname().split("._airplay").next().unwrap_or("").to_string();
+                let name = info
+                    .get_fullname()
+                    .split("._airplay")
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
                 let addrs: Vec<IpAddr> = info.get_addresses().iter().copied().collect();
                 // Skip malformed records rather than failing the whole scan.
                 if let Ok(r) = parse_airplay_txt(&name, info.get_port(), &addrs, &txt) {

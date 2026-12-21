@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use common::{hkdf, FakeReceiver, ACCESSORY_ID, DEVICE_ID};
 use lorikeet_pairing::{
-    may_replace, pair_pin_start, pair_setup_pin, pair_setup_transient, pair_verify, CredentialStore, Credentials, PairError,
-    SCREEN_CAPTURE_ACL,
+    may_replace, pair_pin_start, pair_setup_pin, pair_setup_transient, pair_verify,
+    CredentialStore, Credentials, PairError, SCREEN_CAPTURE_ACL,
 };
 use lorikeet_wire::{tlv8_decode, tlv8_encode};
 
@@ -34,7 +34,9 @@ async fn wrong_pin_is_bad_pin_saves_nothing_and_retry_works() {
     let mut rx = FakeReceiver::new("4827");
     let store = MemStore::default();
     pair_pin_start(&mut rx).await.unwrap();
-    let err = pair_setup_pin(&mut rx, "0000", CONTROLLER, DEVICE_ID).await.unwrap_err();
+    let err = pair_setup_pin(&mut rx, "0000", CONTROLLER, DEVICE_ID)
+        .await
+        .unwrap_err();
     assert!(matches!(err, PairError::BadPin), "{err:?}");
     // M5 must not have been sent after the rejected proof.
     assert_eq!(rx.posts, ["/pair-pin-start", "/pair-setup", "/pair-setup"]);
@@ -42,9 +44,14 @@ async fn wrong_pin_is_bad_pin_saves_nothing_and_retry_works() {
     if let Ok(c) = pair_setup_pin(&mut rx, "", CONTROLLER, DEVICE_ID).await {
         store.save(&c);
     }
-    assert!(store.load(DEVICE_ID).is_none(), "nothing stored after a failed pairing");
+    assert!(
+        store.load(DEVICE_ID).is_none(),
+        "nothing stored after a failed pairing"
+    );
     // Retry with the correct PIN on the same receiver works.
-    let c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID).await.unwrap();
+    let c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID)
+        .await
+        .unwrap();
     store.save(&c);
     assert!(store.load(DEVICE_ID).is_some());
 }
@@ -52,7 +59,9 @@ async fn wrong_pin_is_bad_pin_saves_nothing_and_retry_works() {
 #[tokio::test(flavor = "current_thread")]
 async fn pin_setup_then_verify_derives_equal_session_keys() {
     let mut rx = FakeReceiver::new("4827");
-    let c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID).await.unwrap();
+    let c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID)
+        .await
+        .unwrap();
     assert_eq!(c.receiver_id, DEVICE_ID);
     assert_eq!(c.accessory_id, ACCESSORY_ID);
     assert_eq!(c.controller_id, CONTROLLER);
@@ -65,20 +74,33 @@ async fn pin_setup_then_verify_derives_equal_session_keys() {
     let shared = rx.verify_shared.unwrap();
     assert_eq!(keys.shared, shared);
     assert_eq!(keys.secret.as_slice(), shared.as_slice());
-    assert_eq!(keys.control_write, hkdf(&shared, "Control-Salt", "Control-Write-Encryption-Key"));
-    assert_eq!(keys.control_read, hkdf(&shared, "Control-Salt", "Control-Read-Encryption-Key"));
+    assert_eq!(
+        keys.control_write,
+        hkdf(&shared, "Control-Salt", "Control-Write-Encryption-Key")
+    );
+    assert_eq!(
+        keys.control_read,
+        hkdf(&shared, "Control-Salt", "Control-Read-Encryption-Key")
+    );
     assert_ne!(keys.control_write, keys.control_read);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn verify_rejects_unknown_controller_and_wrong_receiver_key() {
     let mut rx = FakeReceiver::new("4827");
-    let mut c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID).await.unwrap();
+    let mut c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID)
+        .await
+        .unwrap();
     // Receiver forgot us (error 2 at M4) -> NotPaired.
     let mut other = FakeReceiver::new("4827");
-    assert!(matches!(pair_verify(&mut other, &c).await, Err(PairError::NotPaired)));
+    assert!(matches!(
+        pair_verify(&mut other, &c).await,
+        Err(PairError::NotPaired)
+    ));
     // A different receiver key must not verify.
-    c.peer_ltpk = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes();
+    c.peer_ltpk = ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+        .verifying_key()
+        .to_bytes();
     assert!(pair_verify(&mut rx, &c).await.is_err());
 }
 
@@ -90,12 +112,19 @@ async fn transient_setup_uses_3939_and_srp_key() {
     assert_eq!(k.len(), 64);
     assert_eq!(keys.secret.as_slice(), k.as_slice());
     assert_eq!(keys.shared[..], k[..32]);
-    assert_eq!(keys.control_write, hkdf(&k, "Control-Salt", "Control-Write-Encryption-Key"));
+    assert_eq!(
+        keys.control_write,
+        hkdf(&k, "Control-Salt", "Control-Write-Encryption-Key")
+    );
     assert!(rx.controller.is_none(), "transient stops after M4");
 }
 
 fn without(body: Vec<u8>, tag: u8) -> Vec<u8> {
-    let items: Vec<_> = tlv8_decode(&body).unwrap().into_iter().filter(|(t, _)| *t != tag).collect();
+    let items: Vec<_> = tlv8_decode(&body)
+        .unwrap()
+        .into_iter()
+        .filter(|(t, _)| *t != tag)
+        .collect();
     tlv8_encode(&items)
 }
 
@@ -133,7 +162,9 @@ fn mangles() -> Vec<(&'static str, Mangle)> {
         }),
         ("error 1", |_| tlv8_encode(&[(6, vec![2]), (7, vec![1])])),
         ("empty error", |_| tlv8_encode(&[(6, vec![2]), (7, vec![])])),
-        ("backoff", |_| tlv8_encode(&[(6, vec![2]), (7, vec![3]), (8, vec![5, 0])])),
+        ("backoff", |_| {
+            tlv8_encode(&[(6, vec![2]), (7, vec![3]), (8, vec![5, 0])])
+        }),
     ]
 }
 
@@ -147,20 +178,33 @@ async fn malformed_replies_return_err_never_panic() {
             let r = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID).await;
             // A mangle that removes a field the step does not use may still succeed; anything
             // else must be an error. "no salt"/"no proof" at M6 and similar are no-ops.
-            let untouched = matches!((target, name), (2, "no proof" | "no encrypted data") | (4, "no salt" | "no public key" | "no encrypted data") | (6, "no salt" | "no public key" | "no proof"));
+            let untouched = matches!(
+                (target, name),
+                (2, "no proof" | "no encrypted data")
+                    | (4, "no salt" | "no public key" | "no encrypted data")
+                    | (6, "no salt" | "no public key" | "no proof")
+            );
             assert_eq!(r.is_ok(), untouched, "pair-setup M{target} {name}: {r:?}");
             checked += 1;
         }
     }
 
-
     for target in [2u8, 4] {
         for (name, m) in mangles() {
             let mut rx = FakeReceiver::new("4827");
-            let c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID).await.unwrap();
+            let c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID)
+                .await
+                .unwrap();
             rx.tamper = Some(Box::new(move |s, b| if s == target { m(b) } else { b }));
             let r = pair_verify(&mut rx, &c).await;
-            let untouched = matches!((target, name), (2, "no salt" | "no proof") | (4, "no salt" | "no public key" | "no proof" | "no encrypted data"));
+            let untouched = matches!(
+                (target, name),
+                (2, "no salt" | "no proof")
+                    | (
+                        4,
+                        "no salt" | "no public key" | "no proof" | "no encrypted data"
+                    )
+            );
             assert_eq!(r.is_ok(), untouched, "pair-verify M{target} {name}: {r:?}");
             checked += 1;
         }
@@ -171,9 +215,23 @@ async fn malformed_replies_return_err_never_panic() {
 #[tokio::test(flavor = "current_thread")]
 async fn backoff_reports_retry_delay() {
     let mut rx = FakeReceiver::new("4827");
-    rx.tamper = Some(Box::new(|s, b| if s == 2 { tlv8_encode(&[(6, vec![2]), (7, vec![3]), (8, vec![30])]) } else { b }));
+    rx.tamper = Some(Box::new(|s, b| {
+        if s == 2 {
+            tlv8_encode(&[(6, vec![2]), (7, vec![3]), (8, vec![30])])
+        } else {
+            b
+        }
+    }));
     let r = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID).await;
-    assert!(matches!(r, Err(PairError::Backoff { retry_after_secs: 30 })), "{r:?}");
+    assert!(
+        matches!(
+            r,
+            Err(PairError::Backoff {
+                retry_after_secs: 30
+            })
+        ),
+        "{r:?}"
+    );
 }
 
 /// Pairs and verifies, storing only after verify succeeds (the intended caller flow).
@@ -191,8 +249,13 @@ async fn store_key_is_the_chosen_id_not_the_claimed_one() {
     let mut rx = FakeReceiver::new("4827");
     rx.m6_id = b"AA:BB:CC:DD:EE:FF".to_vec();
     rx.verify_id = rx.m6_id.clone();
-    let c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID).await.unwrap();
-    assert_eq!((c.receiver_id.as_str(), c.accessory_id.as_str()), (DEVICE_ID, "AA:BB:CC:DD:EE:FF"));
+    let c = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID)
+        .await
+        .unwrap();
+    assert_eq!(
+        (c.receiver_id.as_str(), c.accessory_id.as_str()),
+        (DEVICE_ID, "AA:BB:CC:DD:EE:FF")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -200,17 +263,24 @@ async fn verify_id_differing_from_m6_id_is_id_mismatch_and_nothing_stored() {
     let store = MemStore::default();
     let mut rx = FakeReceiver::new("4827");
     rx.verify_id = b"SOMEONE-ELSE".to_vec();
-    assert_eq!(pair_and_store(&mut rx, &store).await, Err(PairError::IdMismatch));
+    assert_eq!(
+        pair_and_store(&mut rx, &store).await,
+        Err(PairError::IdMismatch)
+    );
     assert!(store.load(DEVICE_ID).is_none());
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn overwrite_with_different_receiver_key_is_refused_until_forget() {
     let store = MemStore::default();
-    pair_and_store(&mut FakeReceiver::new("4827"), &store).await.unwrap();
+    pair_and_store(&mut FakeReceiver::new("4827"), &store)
+        .await
+        .unwrap();
     let original = store.load(DEVICE_ID).unwrap().peer_ltpk;
     // Same receiver re-paired: allowed (controller key changes, receiver key does not).
-    pair_and_store(&mut FakeReceiver::new("4827"), &store).await.unwrap();
+    pair_and_store(&mut FakeReceiver::new("4827"), &store)
+        .await
+        .unwrap();
     // A different device answering for the same id: refused.
     let mut rogue = FakeReceiver::new("4827");
     rogue.ltsk = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
@@ -219,7 +289,10 @@ async fn overwrite_with_different_receiver_key_is_refused_until_forget() {
     // After an explicit forget the new device can be stored.
     store.forget(DEVICE_ID);
     pair_and_store(&mut rogue, &store).await.unwrap();
-    assert_eq!(store.load(DEVICE_ID).unwrap().peer_ltpk, rogue.ltsk.verifying_key().to_bytes());
+    assert_eq!(
+        store.load(DEVICE_ID).unwrap().peer_ltpk,
+        rogue.ltsk.verifying_key().to_bytes()
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -228,12 +301,23 @@ async fn empty_or_control_character_ids_are_rejected() {
         let mut rx = FakeReceiver::new("4827");
         rx.m6_id = bad.to_vec();
         let r = pair_setup_pin(&mut rx, "4827", CONTROLLER, DEVICE_ID).await;
-        assert!(matches!(r, Err(PairError::Protocol(_))), "M6 id {bad:?}: {r:?}");
+        assert!(
+            matches!(r, Err(PairError::Protocol(_))),
+            "M6 id {bad:?}: {r:?}"
+        );
     }
-    for (controller, expected) in [("", DEVICE_ID), (CONTROLLER, ""), (CONTROLLER, "a\nb"), ("x\u{7f}", DEVICE_ID)] {
+    for (controller, expected) in [
+        ("", DEVICE_ID),
+        (CONTROLLER, ""),
+        (CONTROLLER, "a\nb"),
+        ("x\u{7f}", DEVICE_ID),
+    ] {
         let mut rx = FakeReceiver::new("4827");
         let r = pair_setup_pin(&mut rx, "4827", controller, expected).await;
-        assert!(matches!(r, Err(PairError::Protocol(_))), "{controller:?}/{expected:?}: {r:?}");
+        assert!(
+            matches!(r, Err(PairError::Protocol(_))),
+            "{controller:?}/{expected:?}: {r:?}"
+        );
         assert!(rx.posts.is_empty(), "rejected before touching the receiver");
     }
 }

@@ -118,7 +118,10 @@ pub fn consecutive_udp(local: IpAddr, n: u16) -> std::io::Result<Vec<UdpSocket>>
                 .collect();
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "no consecutive UDP ports"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AddrInUse,
+        "no consecutive UDP ports",
+    ))
 }
 
 #[cfg(test)]
@@ -149,7 +152,10 @@ mod tests {
     fn rebase_anchors_first_pts() {
         let mut r = Rebase::default();
         let a = r.boot_time(Duration::from_secs(1000));
-        assert_eq!(r.boot_time(Duration::from_millis(1_000_500)), a + Duration::from_millis(500));
+        assert_eq!(
+            r.boot_time(Duration::from_millis(1_000_500)),
+            a + Duration::from_millis(500)
+        );
         assert_eq!(r.boot_time(Duration::from_secs(1)), a); // backwards pts clamps
     }
 
@@ -161,7 +167,10 @@ mod tests {
     }
 
     fn consecutive_udp_blocking() -> Vec<UdpSocket> {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
         rt.block_on(async { consecutive_udp(std::net::Ipv4Addr::LOCALHOST.into(), 3).unwrap() })
     }
 }

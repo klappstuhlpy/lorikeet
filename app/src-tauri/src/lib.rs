@@ -51,7 +51,13 @@ pub trait Backend: Send + Sync + 'static {
     /// Pairs with `id` and stores the credentials only on success.
     fn pair(&self, id: &str, pins: Pins) -> impl Future<Output = Result<(), Fail>> + Send;
     /// Mirrors until `stop` fires (`Ok`) or the receiver goes away (`Err`); `ready` once streaming.
-    fn mirror(&self, id: &str, monitor: usize, ready: Box<dyn FnOnce() + Send>, stop: oneshot::Receiver<()>) -> impl Future<Output = Result<(), String>> + Send;
+    fn mirror(
+        &self,
+        id: &str,
+        monitor: usize,
+        ready: Box<dyn FnOnce() + Send>,
+        stop: oneshot::Receiver<()>,
+    ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
 struct Inner {
@@ -101,10 +107,24 @@ pub struct Controller<B> {
 impl<B: Backend> Controller<B> {
     /// `emit` is called with every new state (`mirror-state` event payload).
     pub fn new(backend: B, emit: impl Fn(&str) + Send + Sync + 'static) -> Self {
-        let inner = Inner { state: "idle".into(), gen: 0, monitor: 0, pending: String::new(), pin_tx: None, stop_tx: None, task: None };
+        let inner = Inner {
+            state: "idle".into(),
+            gen: 0,
+            monitor: 0,
+            pending: String::new(),
+            pin_tx: None,
+            stop_tx: None,
+            task: None,
+        };
         let (events, rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || rx.into_iter().for_each(|s| emit(&s)));
-        Controller { s: Arc::new(Shared { backend, events, inner: Mutex::new(inner) }) }
+        Controller {
+            s: Arc::new(Shared {
+                backend,
+                events,
+                inner: Mutex::new(inner),
+            }),
+        }
     }
 
     pub fn backend(&self) -> &B {
@@ -171,7 +191,10 @@ impl<B: Backend> Controller<B> {
         match tx {
             Some(tx) => {
                 let _ = tx.send(());
-                if tokio::time::timeout(Duration::from_secs(3), &mut task).await.is_err() {
+                if tokio::time::timeout(Duration::from_secs(3), &mut task)
+                    .await
+                    .is_err()
+                {
                     task.abort();
                 }
             }
@@ -180,10 +203,19 @@ impl<B: Backend> Controller<B> {
     }
 }
 
-async fn run<B: Backend>(s: Arc<Shared<B>>, gen: u64, id: String, monitor: usize, rx: mpsc::UnboundedReceiver<String>) {
+async fn run<B: Backend>(
+    s: Arc<Shared<B>>,
+    gen: u64,
+    id: String,
+    monitor: usize,
+    rx: mpsc::UnboundedReceiver<String>,
+) {
     if !s.backend.paired(&id) {
         let s2 = s.clone();
-        let pins = Pins { rx: Arc::new(tokio::sync::Mutex::new(rx)), on_ask: Arc::new(move || s2.set(gen, "needs-pin")) };
+        let pins = Pins {
+            rx: Arc::new(tokio::sync::Mutex::new(rx)),
+            on_ask: Arc::new(move || s2.set(gen, "needs-pin")),
+        };
         match s.backend.pair(&id, pins).await {
             Ok(()) => s.set(gen, "connecting"),
             Err(Fail::BadPin) => return s.set(gen, "error:Wrong PIN"),

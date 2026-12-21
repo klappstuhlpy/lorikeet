@@ -86,15 +86,24 @@ fn resample_48k_to_44k1_ratio_and_frequency() {
     let frames = out.len() / 2;
     assert!((frames as i64 - 44_100).abs() <= 2, "frames {frames}");
     let left: Vec<f32> = out.iter().step_by(2).copied().collect();
-    let crossings = left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
-    assert!((crossings as i64 - 1000).abs() <= 1, "crossings {crossings}");
+    let crossings = left
+        .windows(2)
+        .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+        .count();
+    assert!(
+        (crossings as i64 - 1000).abs() <= 1,
+        "crossings {crossings}"
+    );
 }
 
 #[cfg(windows)]
 #[test]
 #[ignore = "needs a desktop audio endpoint"]
 fn loopback_runs() {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
     rt.block_on(async {
         let mut rx = start_loopback().expect("loopback opens");
         let beep = std::process::Command::new("powershell")

@@ -16,7 +16,12 @@ struct Fake {
 
 impl Backend for Fake {
     async fn discover(&self) -> Vec<ReceiverDto> {
-        vec![ReceiverDto { id: "AA".into(), name: "TV".into(), model: "AppleTV".into(), paired: *self.paired.lock().unwrap() }]
+        vec![ReceiverDto {
+            id: "AA".into(),
+            name: "TV".into(),
+            model: "AppleTV".into(),
+            paired: *self.paired.lock().unwrap(),
+        }]
     }
     fn paired(&self, _id: &str) -> bool {
         *self.paired.lock().unwrap()
@@ -34,7 +39,13 @@ impl Backend for Fake {
             None => Err(Fail::Cancelled),
         }
     }
-    async fn mirror(&self, _id: &str, _monitor: usize, ready: Box<dyn FnOnce() + Send>, stop: oneshot::Receiver<()>) -> Result<(), String> {
+    async fn mirror(
+        &self,
+        _id: &str,
+        _monitor: usize,
+        ready: Box<dyn FnOnce() + Send>,
+        stop: oneshot::Receiver<()>,
+    ) -> Result<(), String> {
         ready();
         tokio::select! {
             _ = stop => Ok(()),
@@ -48,7 +59,10 @@ type Log = Arc<Mutex<Vec<String>>>;
 fn ctl(fake: Fake) -> (Controller<Fake>, Log) {
     let log: Log = Default::default();
     let l = log.clone();
-    (Controller::new(fake, move |s| l.lock().unwrap().push(s.to_string())), log)
+    (
+        Controller::new(fake, move |s| l.lock().unwrap().push(s.to_string())),
+        log,
+    )
 }
 
 async fn wait_log(log: &Log, n: usize) {
@@ -80,7 +94,10 @@ async fn unpaired_start_asks_for_pin_then_streams() {
     c.start_mirror("AA", Some("1234".into())).await.unwrap();
     wait(&c, "streaming").await;
     wait_log(&log, 4).await; // events are forwarded on their own thread
-    assert_eq!(*log.lock().unwrap(), ["connecting", "needs-pin", "connecting", "streaming"]);
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["connecting", "needs-pin", "connecting", "streaming"]
+    );
 }
 
 #[tokio::test]
@@ -99,10 +116,16 @@ async fn wrong_pin_is_an_error_and_retry_works() {
 
 #[tokio::test]
 async fn paired_receiver_streams_without_pin_and_stop_returns_idle() {
-    let (c, _) = ctl(Fake { paired: Mutex::new(true), ..Fake::default() });
+    let (c, _) = ctl(Fake {
+        paired: Mutex::new(true),
+        ..Fake::default()
+    });
     c.start_mirror("AA", None).await.unwrap();
     wait(&c, "streaming").await;
-    assert!(c.start_mirror("AA", None).await.is_err(), "already mirroring");
+    assert!(
+        c.start_mirror("AA", None).await.is_err(),
+        "already mirroring"
+    );
     c.stop_mirror().await;
     assert_eq!(c.state(), "idle");
     c.start_mirror("AA", None).await.unwrap();
@@ -122,7 +145,11 @@ async fn stop_while_waiting_for_pin_is_idle() {
 
 #[tokio::test]
 async fn vanishing_receiver_becomes_an_error() {
-    let (c, _) = ctl(Fake { paired: Mutex::new(true), vanish_after: Some(Duration::from_millis(100)), ..Fake::default() });
+    let (c, _) = ctl(Fake {
+        paired: Mutex::new(true),
+        vanish_after: Some(Duration::from_millis(100)),
+        ..Fake::default()
+    });
     c.start_mirror("AA", None).await.unwrap();
     wait(&c, "error:receiver disconnected").await;
 }
@@ -135,12 +162,18 @@ async fn lists_receivers() {
 
 #[tokio::test]
 async fn second_pin_request_in_one_attempt_emits_needs_pin_again() {
-    let (c, log) = ctl(Fake { ask_twice: true, ..Fake::default() });
+    let (c, log) = ctl(Fake {
+        ask_twice: true,
+        ..Fake::default()
+    });
     c.start_mirror("AA", None).await.unwrap();
     wait(&c, "needs-pin").await;
     c.start_mirror("AA", Some("9999".into())).await.unwrap();
     wait_log(&log, 4).await;
-    assert_eq!(*log.lock().unwrap(), ["connecting", "needs-pin", "connecting", "needs-pin"]);
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["connecting", "needs-pin", "connecting", "needs-pin"]
+    );
     c.start_mirror("AA", Some("1234".into())).await.unwrap();
     wait(&c, "streaming").await;
 }
@@ -159,14 +192,22 @@ async fn pin_for_another_device_is_refused() {
 async fn blocked_emit_does_not_block_stop() {
     let gate = Arc::new(std::sync::Barrier::new(2));
     let g = gate.clone();
-    let c = Controller::new(Fake { paired: Mutex::new(true), ..Fake::default() }, move |s| {
-        if s == "streaming" {
-            g.wait(); // blocks until the test releases it
-        }
-    });
+    let c = Controller::new(
+        Fake {
+            paired: Mutex::new(true),
+            ..Fake::default()
+        },
+        move |s| {
+            if s == "streaming" {
+                g.wait(); // blocks until the test releases it
+            }
+        },
+    );
     c.start_mirror("AA", None).await.unwrap();
     wait(&c, "streaming").await;
-    tokio::time::timeout(Duration::from_secs(5), c.stop_mirror()).await.expect("stop_mirror hung behind a blocked emit");
+    tokio::time::timeout(Duration::from_secs(5), c.stop_mirror())
+        .await
+        .expect("stop_mirror hung behind a blocked emit");
     assert_eq!(c.state(), "idle");
     gate.wait();
 }
@@ -174,9 +215,20 @@ async fn blocked_emit_does_not_block_stop() {
 #[test]
 fn gui_lookup_matches_device_id_only() {
     use lorikeet_discovery::Receiver;
-    let rx = |name: &str, id: &str, ip: &str| Receiver { id: id.into(), name: name.into(), model: "m".into(), addrs: vec![ip.parse().unwrap()], port: 7000, features: 0, requires_pin: true };
+    let rx = |name: &str, id: &str, ip: &str| Receiver {
+        id: id.into(),
+        name: name.into(),
+        model: "m".into(),
+        addrs: vec![ip.parse().unwrap()],
+        port: 7000,
+        features: 0,
+        requires_pin: true,
+    };
     let found = [rx("BB", "AA", "10.0.0.1"), rx("TV", "BB", "10.0.0.2")];
-    assert_eq!(app_lib::shell::by_id(&found, "bb").unwrap().addrs[0].to_string(), "10.0.0.2");
+    assert_eq!(
+        app_lib::shell::by_id(&found, "bb").unwrap().addrs[0].to_string(),
+        "10.0.0.2"
+    );
     assert!(app_lib::shell::by_id(&found, "10.0.0.1").is_none());
     assert!(app_lib::shell::by_id(&found, "TV").is_none());
 }

@@ -113,7 +113,10 @@ pub fn srp_client<D: Digest>(
     a: &[u8],
     b_pub: &[u8],
 ) -> Result<SrpClientProof, PairError> {
-    let group = SrpGroup { n: BigUint::from_bytes_be(n), g: BigUint::from_bytes_be(g) };
+    let group = SrpGroup {
+        n: BigUint::from_bytes_be(n),
+        g: BigUint::from_bytes_be(g),
+    };
     let width = group.n.to_bytes_be().len();
     let b = BigUint::from_bytes_be(b_pub);
     if b_pub.len() > width || &b % &group.n == BigUint::default() {
@@ -124,13 +127,25 @@ pub fn srp_client<D: Digest>(
     let a = BigUint::from_bytes_be(a);
     let a_pub = client.compute_a_pub(&a);
     let (a_nat, b_nat) = (a_pub.to_bytes_be(), b.to_bytes_be());
-    let u = BigUint::from_bytes_be(&D::new().chain_update(pad(&a_nat, width)).chain_update(pad(&b_nat, width)).finalize());
+    let u = BigUint::from_bytes_be(
+        &D::new()
+            .chain_update(pad(&a_nat, width))
+            .chain_update(pad(&b_nat, width))
+            .finalize(),
+    );
     if u == BigUint::default() {
         return Err(PairError::Protocol("invalid SRP parameter u"));
     }
     let k = srp::utils::compute_k::<D>(&group);
-    let x = SrpClient::<D>::compute_x(SrpClient::<D>::compute_identity_hash(user, password).as_slice(), salt);
-    let s = Zeroizing::new(client.compute_premaster_secret(&b, &k, &x, &a, &u).to_bytes_be());
+    let x = SrpClient::<D>::compute_x(
+        SrpClient::<D>::compute_identity_hash(user, password).as_slice(),
+        salt,
+    );
+    let s = Zeroizing::new(
+        client
+            .compute_premaster_secret(&b, &k, &x, &a, &u)
+            .to_bytes_be(),
+    );
     let key = Zeroizing::new(D::digest(&*s).to_vec());
     let hn = D::digest(group.n.to_bytes_be());
     let hg = D::digest(group.g.to_bytes_be());
@@ -144,8 +159,18 @@ pub fn srp_client<D: Digest>(
         .chain_update(&*key)
         .finalize()
         .to_vec();
-    let m2 = D::new().chain_update(&a_nat).chain_update(&m1).chain_update(&*key).finalize().to_vec();
-    Ok(SrpClientProof { a_pub: pad(&a_nat, width), key, m1, m2 })
+    let m2 = D::new()
+        .chain_update(&a_nat)
+        .chain_update(&m1)
+        .chain_update(&*key)
+        .finalize()
+        .to_vec();
+    Ok(SrpClientProof {
+        a_pub: pad(&a_nat, width),
+        key,
+        m1,
+        m2,
+    })
 }
 
 fn hkdf32(secret: &[u8], salt: &str, info: &str) -> Zeroizing<[u8; 32]> {
@@ -165,7 +190,12 @@ pub fn control_keys(secret: &[u8]) -> ([u8; 32], [u8; 32]) {
 
 fn session_keys(shared: [u8; 32], secret: &[u8]) -> SessionKeys {
     let (control_write, control_read) = control_keys(secret);
-    SessionKeys { shared, control_write, control_read, secret: secret.to_vec() }
+    SessionKeys {
+        shared,
+        control_write,
+        control_read,
+        secret: secret.to_vec(),
+    }
 }
 
 fn nonce(label: &[u8; 8]) -> chacha20poly1305::Nonce {
@@ -188,7 +218,10 @@ fn open(key: &[u8; 32], label: &[u8; 8], ct: &[u8]) -> Result<Zeroizing<Vec<u8>>
 }
 
 fn find(items: &Tlv, tag: u8) -> Option<&[u8]> {
-    items.iter().find(|(t, _)| *t == tag).map(|(_, v)| v.as_slice())
+    items
+        .iter()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, v)| v.as_slice())
 }
 
 fn field<'a>(items: &'a Tlv, tag: u8, what: &'static str) -> Result<&'a [u8], PairError> {
@@ -211,7 +244,11 @@ fn reply(body: &[u8], state: u8, auth_error: PairError) -> Result<Tlv, PairError
             ERR_AUTH => auth_error,
             ERR_BACKOFF => {
                 let delay = find(&items, T_RETRY_DELAY).unwrap_or(&[]);
-                let retry_after_secs = delay.iter().take(8).rev().fold(0u64, |acc, b| acc << 8 | u64::from(*b));
+                let retry_after_secs = delay
+                    .iter()
+                    .take(8)
+                    .rev()
+                    .fold(0u64, |acc, b| acc << 8 | u64::from(*b));
                 PairError::Backoff { retry_after_secs }
             }
             c => PairError::Rejected(c),
@@ -224,7 +261,9 @@ fn reply(body: &[u8], state: u8, auth_error: PairError) -> Result<Tlv, PairError
 }
 
 fn verify_sig(ltpk: &[u8; 32], msg: &[u8], sig: &[u8]) -> Result<(), PairError> {
-    let sig: [u8; 64] = sig.try_into().map_err(|_| PairError::Protocol("signature length"))?;
+    let sig: [u8; 64] = sig
+        .try_into()
+        .map_err(|_| PairError::Protocol("signature length"))?;
     VerifyingKey::from_bytes(ltpk)
         .map_err(|_| PairError::Unauthenticated("invalid receiver Ed25519 key"))?
         .verify(msg, &Signature::from_bytes(&sig))
@@ -239,22 +278,48 @@ fn random32() -> Zeroizing<[u8; 32]> {
 
 /// Asks the receiver to display its PIN. Call before prompting the user.
 pub async fn pair_pin_start<T: Transport>(t: &mut T) -> Result<(), PairError> {
-    t.post("/pair-pin-start", OCTETS, Vec::new()).await.map(drop)
+    t.post("/pair-pin-start", OCTETS, Vec::new())
+        .await
+        .map(drop)
 }
 
 /// M1..M4 shared by PIN and transient setup; returns the SRP session key K.
-async fn srp_exchange<T: Transport>(t: &mut T, password: &str, transient: bool) -> Result<Zeroizing<Vec<u8>>, PairError> {
+async fn srp_exchange<T: Transport>(
+    t: &mut T,
+    password: &str,
+    transient: bool,
+) -> Result<Zeroizing<Vec<u8>>, PairError> {
     let mut m1 = vec![(T_METHOD, vec![0]), (T_STATE, vec![1])];
     if transient {
         m1.push((T_FLAGS, FLAG_TRANSIENT.to_le_bytes().to_vec()));
     }
-    let m2 = reply(&t.post("/pair-setup", OCTETS, tlv8_encode(&m1)).await?, 2, PairError::BadPin)?;
+    let m2 = reply(
+        &t.post("/pair-setup", OCTETS, tlv8_encode(&m1)).await?,
+        2,
+        PairError::BadPin,
+    )?;
     let salt = field(&m2, T_SALT, "M2 salt")?;
     let b_pub = field(&m2, T_PUBKEY, "M2 public key")?;
     let n = srp::groups::G_3072.n.to_bytes_be();
-    let srp = srp_client::<Sha512>(&n, &[5], b"Pair-Setup", password.as_bytes(), salt, &*random32(), b_pub)?;
-    let m3 = tlv8_encode(&[(T_STATE, vec![3]), (T_PUBKEY, srp.a_pub.clone()), (T_PROOF, srp.m1.clone())]);
-    let m4 = reply(&t.post("/pair-setup", OCTETS, m3).await?, 4, PairError::BadPin)?;
+    let srp = srp_client::<Sha512>(
+        &n,
+        &[5],
+        b"Pair-Setup",
+        password.as_bytes(),
+        salt,
+        &*random32(),
+        b_pub,
+    )?;
+    let m3 = tlv8_encode(&[
+        (T_STATE, vec![3]),
+        (T_PUBKEY, srp.a_pub.clone()),
+        (T_PROOF, srp.m1.clone()),
+    ]);
+    let m4 = reply(
+        &t.post("/pair-setup", OCTETS, m3).await?,
+        4,
+        PairError::BadPin,
+    )?;
     if field(&m4, T_PROOF, "M4 proof")? != srp.m2.as_slice() {
         return Err(PairError::Unauthenticated("receiver SRP proof mismatch"));
     }
@@ -282,7 +347,11 @@ pub async fn pair_setup_pin<T: Transport>(
     let enc = hkdf32(&key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
     let ltsk = SigningKey::from_bytes(&random32());
     let ltpk = ltsk.verifying_key().to_bytes();
-    let sign_x = hkdf32(&key, "Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info");
+    let sign_x = hkdf32(
+        &key,
+        "Pair-Setup-Controller-Sign-Salt",
+        "Pair-Setup-Controller-Sign-Info",
+    );
     let id = controller_id.as_bytes();
     let sig = ltsk.sign(&[&sign_x[..], id, &ltpk].concat()).to_bytes();
     let sub = Zeroizing::new(tlv8_encode(&[
@@ -291,22 +360,51 @@ pub async fn pair_setup_pin<T: Transport>(
         (T_SIGNATURE, sig.to_vec()),
         (T_ACL, SCREEN_CAPTURE_ACL.to_vec()),
     ]));
-    let m5 = tlv8_encode(&[(T_ENCRYPTED, seal(&enc, b"PS-Msg05", &sub)?), (T_STATE, vec![5])]);
-    let m6 = reply(&t.post("/pair-setup", OCTETS, m5).await?, 6, PairError::BadPin)?;
-    let plain = open(&enc, b"PS-Msg06", field(&m6, T_ENCRYPTED, "M6 encrypted data")?)?;
+    let m5 = tlv8_encode(&[
+        (T_ENCRYPTED, seal(&enc, b"PS-Msg05", &sub)?),
+        (T_STATE, vec![5]),
+    ]);
+    let m6 = reply(
+        &t.post("/pair-setup", OCTETS, m5).await?,
+        6,
+        PairError::BadPin,
+    )?;
+    let plain = open(
+        &enc,
+        b"PS-Msg06",
+        field(&m6, T_ENCRYPTED, "M6 encrypted data")?,
+    )?;
     let sub = decode(&plain)?;
     let rid = field(&sub, T_ID, "M6 identifier")?;
     if !valid_id(rid) {
-        return Err(PairError::Protocol("M6 identifier empty or has control characters"));
+        return Err(PairError::Protocol(
+            "M6 identifier empty or has control characters",
+        ));
     }
-    let peer_ltpk = key32(field(&sub, T_PUBKEY, "M6 public key")?, "M6 public key length")?;
-    let acc_x = hkdf32(&key, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
-    verify_sig(&peer_ltpk, &[&acc_x[..], rid, &peer_ltpk].concat(), field(&sub, T_SIGNATURE, "M6 signature")?)?;
-    let accessory_id = String::from_utf8(rid.to_vec()).map_err(|_| PairError::Protocol("M6 identifier not UTF-8"))?;
+    let peer_ltpk = key32(
+        field(&sub, T_PUBKEY, "M6 public key")?,
+        "M6 public key length",
+    )?;
+    let acc_x = hkdf32(
+        &key,
+        "Pair-Setup-Accessory-Sign-Salt",
+        "Pair-Setup-Accessory-Sign-Info",
+    );
+    verify_sig(
+        &peer_ltpk,
+        &[&acc_x[..], rid, &peer_ltpk].concat(),
+        field(&sub, T_SIGNATURE, "M6 signature")?,
+    )?;
+    let accessory_id = String::from_utf8(rid.to_vec())
+        .map_err(|_| PairError::Protocol("M6 identifier not UTF-8"))?;
     Ok(Credentials {
         receiver_id: expected_receiver_id.to_owned(),
         accessory_id,
-        controller_id: controller_id.to_owned(), ltsk: ltsk.to_bytes(), ltpk, peer_ltpk })
+        controller_id: controller_id.to_owned(),
+        ltsk: ltsk.to_bytes(),
+        ltpk,
+        peer_ltpk,
+    })
 }
 
 /// Transient pair-setup (PIN "3939", nothing stored). The receiver is not authenticated.
@@ -317,30 +415,61 @@ pub async fn pair_setup_transient<T: Transport>(t: &mut T) -> Result<SessionKeys
 }
 
 /// Pair-verify with stored credentials; yields the keys for the encrypted control channel.
-pub async fn pair_verify<T: Transport>(t: &mut T, c: &Credentials) -> Result<SessionKeys, PairError> {
+pub async fn pair_verify<T: Transport>(
+    t: &mut T,
+    c: &Credentials,
+) -> Result<SessionKeys, PairError> {
     let secret = StaticSecret::from(*random32());
     let client_pk = PublicKey::from(&secret).to_bytes();
     let m1 = tlv8_encode(&[(T_STATE, vec![1]), (T_PUBKEY, client_pk.to_vec())]);
-    let m2 = reply(&t.post("/pair-verify", OCTETS, m1).await?, 2, PairError::NotPaired)?;
-    let server_pk = key32(field(&m2, T_PUBKEY, "verify M2 public key")?, "verify M2 public key length")?;
+    let m2 = reply(
+        &t.post("/pair-verify", OCTETS, m1).await?,
+        2,
+        PairError::NotPaired,
+    )?;
+    let server_pk = key32(
+        field(&m2, T_PUBKEY, "verify M2 public key")?,
+        "verify M2 public key length",
+    )?;
     let shared = secret.diffie_hellman(&PublicKey::from(server_pk));
     if !shared.was_contributory() {
         return Err(PairError::Unauthenticated("low-order X25519 key"));
     }
     let shared = Zeroizing::new(shared.to_bytes());
-    let key = hkdf32(&*shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
-    let sub = decode(&open(&key, b"PV-Msg02", field(&m2, T_ENCRYPTED, "verify M2 encrypted data")?)?)?;
+    let key = hkdf32(
+        &*shared,
+        "Pair-Verify-Encrypt-Salt",
+        "Pair-Verify-Encrypt-Info",
+    );
+    let sub = decode(&open(
+        &key,
+        b"PV-Msg02",
+        field(&m2, T_ENCRYPTED, "verify M2 encrypted data")?,
+    )?)?;
     let rid = field(&sub, T_ID, "verify M2 identifier")?;
     if rid != c.accessory_id.as_bytes() {
         return Err(PairError::IdMismatch);
     }
-    verify_sig(&c.peer_ltpk, &[&server_pk[..], rid, &client_pk].concat(), field(&sub, T_SIGNATURE, "verify M2 signature")?)?;
+    verify_sig(
+        &c.peer_ltpk,
+        &[&server_pk[..], rid, &client_pk].concat(),
+        field(&sub, T_SIGNATURE, "verify M2 signature")?,
+    )?;
     let id = c.controller_id.as_bytes();
-    let sig = SigningKey::from_bytes(&c.ltsk).sign(&[&client_pk[..], id, &server_pk].concat()).to_bytes();
+    let sig = SigningKey::from_bytes(&c.ltsk)
+        .sign(&[&client_pk[..], id, &server_pk].concat())
+        .to_bytes();
     let inner = tlv8_encode(&[(T_ID, id.to_vec()), (T_SIGNATURE, sig.to_vec())]);
-    let m3 = tlv8_encode(&[(T_STATE, vec![3]), (T_ENCRYPTED, seal(&key, b"PV-Msg03", &inner)?)]);
+    let m3 = tlv8_encode(&[
+        (T_STATE, vec![3]),
+        (T_ENCRYPTED, seal(&key, b"PV-Msg03", &inner)?),
+    ]);
     // An empty or state-less M4 is not a confirmation (doubletake hapPairVerify).
-    reply(&t.post("/pair-verify", OCTETS, m3).await?, 4, PairError::NotPaired)?;
+    reply(
+        &t.post("/pair-verify", OCTETS, m3).await?,
+        4,
+        PairError::NotPaired,
+    )?;
     Ok(session_keys(*shared, &*shared))
 }
 

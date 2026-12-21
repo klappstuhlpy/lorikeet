@@ -96,7 +96,9 @@ impl AlacEncoder {
     pub(crate) fn encode(&mut self, pcm: &[i16], out: &mut Vec<u8>) -> Result<(), AudioError> {
         let n = self.frames_per_packet;
         if n == 0 || pcm.len() != n * CHANNELS {
-            return Err(AudioError::InvalidInput("ALAC frame must be exactly 352 stereo frames"));
+            return Err(AudioError::InvalidInput(
+                "ALAC frame must be exactly 352 stereo frames",
+            ));
         }
         #[allow(clippy::chunks_exact_to_as_chunks)]
         for (i, frame) in pcm.chunks_exact(CHANNELS).enumerate() {
@@ -404,4 +406,3 @@ fn write_entropy_block(w: &mut BitWriter, residuals: &[i32]) {
         history = 0;
     }
 }
-

@@ -12,7 +12,9 @@ use std::time::Duration;
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::ChaCha20Poly1305;
 use lorikeet_pairing::{PairError, Transport};
-use lorikeet_wire::{decode_response, Request, Response, WireError, MAX_BODY, MAX_HEADERS, MAX_HEADER_BYTES};
+use lorikeet_wire::{
+    decode_response, Request, Response, WireError, MAX_BODY, MAX_HEADERS, MAX_HEADER_BYTES,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -37,7 +39,12 @@ fn nonce(n: u64) -> chacha20poly1305::Nonce {
 
 impl Hap {
     pub fn new(write_key: &[u8; 32], read_key: &[u8; 32]) -> Self {
-        Self { seal: ChaCha20Poly1305::new(write_key.into()), open: ChaCha20Poly1305::new(read_key.into()), wn: 0, rn: 0 }
+        Self {
+            seal: ChaCha20Poly1305::new(write_key.into()),
+            open: ChaCha20Poly1305::new(read_key.into()),
+            wn: 0,
+            rn: 0,
+        }
     }
 
     pub fn seal(&mut self, plain: &[u8]) -> Vec<u8> {
@@ -45,7 +52,10 @@ impl Hap {
         for chunk in plain.chunks(MAX_FRAME) {
             let aad = (chunk.len() as u16).to_le_bytes();
             let mut buf = chunk.to_vec();
-            let tag = self.seal.encrypt_in_place_detached(&nonce(self.wn), &aad, &mut buf).expect("1 KiB chunk");
+            let tag = self
+                .seal
+                .encrypt_in_place_detached(&nonce(self.wn), &aad, &mut buf)
+                .expect("1 KiB chunk");
             self.wn += 1;
             out.extend_from_slice(&aad);
             out.extend_from_slice(&buf);
@@ -60,14 +70,20 @@ impl Hap {
         while raw.len() - at >= 2 {
             let len = u16::from_le_bytes([raw[at], raw[at + 1]]) as usize;
             if len == 0 || len > MAX_FRAME {
-                return Err(AirPlayError::Protocol(format!("bad encrypted frame length {len}")));
+                return Err(AirPlayError::Protocol(format!(
+                    "bad encrypted frame length {len}"
+                )));
             }
-            let Some(frame) = raw.get(at + 2..at + 2 + len + 16) else { break };
+            let Some(frame) = raw.get(at + 2..at + 2 + len + 16) else {
+                break;
+            };
             let (ct, tag) = frame.split_at(len);
             let mut buf = ct.to_vec();
             self.open
                 .decrypt_in_place_detached(&nonce(self.rn), &raw[at..at + 2], &mut buf, tag.into())
-                .map_err(|_| AirPlayError::Protocol("encrypted frame failed authentication".into()))?;
+                .map_err(|_| {
+                    AirPlayError::Protocol("encrypted frame failed authentication".into())
+                })?;
             self.rn += 1;
             plain.extend_from_slice(&buf);
             at += 2 + len + 16;
@@ -91,7 +107,10 @@ pub(crate) async fn read_message<T, R: AsyncRead + Unpin>(
             plain.drain(..n);
             return Ok(m);
         }
-        let n = io.read(&mut tmp).await.map_err(|e| AirPlayError::Disconnected(e.to_string()))?;
+        let n = io
+            .read(&mut tmp)
+            .await
+            .map_err(|e| AirPlayError::Disconnected(e.to_string()))?;
         if n == 0 {
             return Err(AirPlayError::Disconnected("connection closed".into()));
         }
@@ -105,12 +124,18 @@ pub(crate) async fn read_message<T, R: AsyncRead + Unpin>(
     }
 }
 
-pub(crate) async fn write_message<W: AsyncWrite + Unpin>(io: &mut W, hap: &mut Option<Hap>, msg: &[u8]) -> Result<(), AirPlayError> {
+pub(crate) async fn write_message<W: AsyncWrite + Unpin>(
+    io: &mut W,
+    hap: &mut Option<Hap>,
+    msg: &[u8],
+) -> Result<(), AirPlayError> {
     let wire = match hap {
         Some(h) => h.seal(msg),
         None => msg.to_vec(),
     };
-    io.write_all(&wire).await.map_err(|e| AirPlayError::Disconnected(e.to_string()))
+    io.write_all(&wire)
+        .await
+        .map_err(|e| AirPlayError::Disconnected(e.to_string()))
 }
 
 /// First address (IPv4 sorted first by discovery) that accepts a TCP connection.
@@ -119,7 +144,12 @@ pub(crate) async fn connect_any(addrs: &[IpAddr], port: u16) -> Result<TcpStream
     v4_first.sort_by_key(|a| a.is_ipv6());
     let mut last = AirPlayError::NoAddress;
     for ip in v4_first {
-        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(SocketAddr::new(ip, port))).await {
+        match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect(SocketAddr::new(ip, port)),
+        )
+        .await
+        {
             Ok(Ok(s)) => {
                 let _ = s.set_nodelay(true);
                 return Ok(s);
@@ -141,15 +171,26 @@ pub(crate) struct Control {
 
 impl Control {
     pub fn new(io: TcpStream) -> Self {
-        Self { io, hap: None, raw: Vec::new(), plain: Vec::new(), cseq: 0 }
+        Self {
+            io,
+            hap: None,
+            raw: Vec::new(),
+            plain: Vec::new(),
+            cseq: 0,
+        }
     }
 
     pub fn peer(&self) -> Result<SocketAddr, AirPlayError> {
-        self.io.peer_addr().map_err(|e| AirPlayError::Connect(e.to_string()))
+        self.io
+            .peer_addr()
+            .map_err(|e| AirPlayError::Connect(e.to_string()))
     }
 
     pub fn local_ip(&self) -> Result<IpAddr, AirPlayError> {
-        self.io.local_addr().map(|a| a.ip()).map_err(|e| AirPlayError::Connect(e.to_string()))
+        self.io
+            .local_addr()
+            .map(|a| a.ip())
+            .map_err(|e| AirPlayError::Connect(e.to_string()))
     }
 
     /// Switches to HAP framing (keys named from the sender's side).
@@ -173,21 +214,49 @@ impl Control {
         if let Some(ct) = content_type.filter(|_| !body.is_empty()) {
             h.push(("Content-Type".into(), ct.into()));
         }
-        let msg = Request { method: method.into(), uri: uri.into(), headers: h, body }.encode(self.cseq);
-        let enc = if self.hap.is_some() { "encrypted" } else { "plain" };
+        let msg = Request {
+            method: method.into(),
+            uri: uri.into(),
+            headers: h,
+            body,
+        }
+        .encode(self.cseq);
+        let enc = if self.hap.is_some() {
+            "encrypted"
+        } else {
+            "plain"
+        };
         let exchange = async {
             write_message(&mut self.io, &mut self.hap, &msg).await?;
-            read_message(&mut self.io, &mut self.hap, &mut self.raw, &mut self.plain, decode_response).await
+            read_message(
+                &mut self.io,
+                &mut self.hap,
+                &mut self.raw,
+                &mut self.plain,
+                decode_response,
+            )
+            .await
         };
         // Bring-up trace: method, path, status and sizes only; bodies carry key material.
-        let level = if uri == "/feedback" { log::Level::Trace } else { log::Level::Debug };
+        let level = if uri == "/feedback" {
+            log::Level::Trace
+        } else {
+            log::Level::Debug
+        };
         log::log!(level, "-> {method} {uri} ({} body bytes, {enc})", msg.len());
         let r = tokio::time::timeout(timeout, exchange)
             .await
-            .map_err(|_| AirPlayError::Disconnected(format!("{method} {uri}: no answer within {timeout:?}")))
+            .map_err(|_| {
+                AirPlayError::Disconnected(format!("{method} {uri}: no answer within {timeout:?}"))
+            })
             .and_then(|r| r);
         match &r {
-            Ok(resp) => log::log!(level, "<- {method} {uri}: {} ({} body bytes)", resp.status, resp.body.len()),
+            Ok(resp) => log::log!(
+                level,
+                "<- {method} {uri}: {} ({} body bytes)",
+                resp.status,
+                resp.body.len()
+            ),
             Err(e) => log::debug!("<- {method} {uri}: {e}"),
         }
         r
@@ -203,9 +272,14 @@ impl Control {
         content_type: Option<&str>,
         body: Vec<u8>,
     ) -> Result<Response, AirPlayError> {
-        let r = self.request(method, uri, headers, content_type, body, REQUEST_TIMEOUT).await?;
+        let r = self
+            .request(method, uri, headers, content_type, body, REQUEST_TIMEOUT)
+            .await?;
         if r.status != 200 {
-            return Err(AirPlayError::Status { what, status: r.status });
+            return Err(AirPlayError::Status {
+                what,
+                status: r.status,
+            });
         }
         Ok(r)
     }
@@ -221,9 +295,17 @@ pub(crate) struct PairTransport<'a> {
 }
 
 impl Transport for PairTransport<'_> {
-    async fn post(&mut self, path: &str, content_type: &str, body: Vec<u8>) -> Result<Vec<u8>, PairError> {
+    async fn post(
+        &mut self,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, PairError> {
         let hkp = self.hkp.to_string();
-        let mut headers = vec![("X-Apple-HKP", hkp.as_str()), ("X-Apple-Client-Name", client_name())];
+        let mut headers = vec![
+            ("X-Apple-HKP", hkp.as_str()),
+            ("X-Apple-Client-Name", client_name()),
+        ];
         if !self.client_id.is_empty() {
             headers.push(("X-Apple-Client-ID", self.client_id));
         }
@@ -236,7 +318,14 @@ impl Transport for PairTransport<'_> {
         }
         let r = self
             .ctl
-            .request("POST", path, &headers, Some(content_type), body, REQUEST_TIMEOUT)
+            .request(
+                "POST",
+                path,
+                &headers,
+                Some(content_type),
+                body,
+                REQUEST_TIMEOUT,
+            )
             .await
             .map_err(|e| PairError::Transport(e.to_string()))?;
         match r.status {
@@ -276,14 +365,21 @@ pub(crate) struct InRequest {
 
 impl InRequest {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 }
 
 /// Request counterpart of `lorikeet_wire::decode_response`, with the same bounds.
 pub(crate) fn decode_request(buf: &[u8]) -> Result<Option<(InRequest, usize)>, WireError> {
     let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return if buf.len() > MAX_HEADER_BYTES { Err(WireError::HeaderTooLarge) } else { Ok(None) };
+        return if buf.len() > MAX_HEADER_BYTES {
+            Err(WireError::HeaderTooLarge)
+        } else {
+            Ok(None)
+        };
     };
     if end > MAX_HEADER_BYTES {
         return Err(WireError::HeaderTooLarge);
@@ -310,8 +406,15 @@ pub(crate) fn decode_request(buf: &[u8]) -> Result<Option<(InRequest, usize)>, W
         }
         headers.push((k.to_string(), v.to_string()));
     }
-    let Some(body) = buf.get(end + 4..end + 4 + len) else { return Ok(None) };
-    let req = InRequest { method: method.into(), uri: uri.into(), headers, body: body.to_vec() };
+    let Some(body) = buf.get(end + 4..end + 4 + len) else {
+        return Ok(None);
+    };
+    let req = InRequest {
+        method: method.into(),
+        uri: uri.into(),
+        headers,
+        body: body.to_vec(),
+    };
     Ok(Some((req, end + 4 + len)))
 }
 
@@ -363,11 +466,19 @@ mod tests {
 
     #[test]
     fn request_parser_bounds() {
-        let (r, n) = decode_request(b"POST /command RTSP/1.0\r\nCSeq: 3\r\nContent-Length: 2\r\n\r\nhiX").unwrap().unwrap();
-        assert_eq!((r.method.as_str(), r.uri.as_str(), r.body.as_slice(), n), ("POST", "/command", &b"hi"[..], 56));
+        let (r, n) =
+            decode_request(b"POST /command RTSP/1.0\r\nCSeq: 3\r\nContent-Length: 2\r\n\r\nhiX")
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.uri.as_str(), r.body.as_slice(), n),
+            ("POST", "/command", &b"hi"[..], 56)
+        );
         assert!(decode_request(b"GARBAGE\r\n\r\n").is_err());
         assert!(decode_request(b"A B C\r\nContent-Length: 99999999999\r\n\r\n").is_err());
-        assert!(decode_request(b"A B C\r\nContent-Length: 5\r\n\r\nab").unwrap().is_none());
+        assert!(decode_request(b"A B C\r\nContent-Length: 5\r\n\r\nab")
+            .unwrap()
+            .is_none());
         assert!(decode_request(&vec![b'a'; MAX_HEADER_BYTES + 1]).is_err());
     }
 }

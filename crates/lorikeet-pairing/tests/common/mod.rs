@@ -42,7 +42,9 @@ pub struct FakeReceiver {
 
 pub fn hkdf(secret: &[u8], salt: &str, info: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
-    Hkdf::<Sha512>::new(Some(salt.as_bytes()), secret).expand(info.as_bytes(), &mut out).unwrap();
+    Hkdf::<Sha512>::new(Some(salt.as_bytes()), secret)
+        .expand(info.as_bytes(), &mut out)
+        .unwrap();
     out
 }
 
@@ -53,15 +55,22 @@ fn nonce(label: &[u8; 8]) -> [u8; 12] {
 }
 
 fn seal(key: &[u8; 32], label: &[u8; 8], plain: &[u8]) -> Vec<u8> {
-    ChaCha20Poly1305::new(key.into()).encrypt(&nonce(label).into(), plain).unwrap()
+    ChaCha20Poly1305::new(key.into())
+        .encrypt(&nonce(label).into(), plain)
+        .unwrap()
 }
 
 fn open(key: &[u8; 32], label: &[u8; 8], ct: &[u8]) -> Vec<u8> {
-    ChaCha20Poly1305::new(key.into()).decrypt(&nonce(label).into(), ct).unwrap()
+    ChaCha20Poly1305::new(key.into())
+        .decrypt(&nonce(label).into(), ct)
+        .unwrap()
 }
 
 fn find(items: &[(u8, Vec<u8>)], tag: u8) -> Option<&[u8]> {
-    items.iter().find(|(t, _)| *t == tag).map(|(_, v)| v.as_slice())
+    items
+        .iter()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, v)| v.as_slice())
 }
 
 fn h(parts: &[&[u8]]) -> Vec<u8> {
@@ -80,7 +89,10 @@ fn pad(v: &BigUint) -> Vec<u8> {
 }
 
 fn group() -> (BigUint, BigUint) {
-    (BigUint::parse_bytes(N_HEX.as_bytes(), 16).unwrap(), BigUint::from(5u8))
+    (
+        BigUint::parse_bytes(N_HEX.as_bytes(), 16).unwrap(),
+        BigUint::from(5u8),
+    )
 }
 
 impl FakeReceiver {
@@ -120,9 +132,16 @@ impl FakeReceiver {
             [1] => {
                 assert_eq!(find(&items, 0), Some(&[0u8][..]), "M1 method");
                 self.transient = find(&items, 0x13).is_some_and(|f| f.first() == Some(&0x10));
-                self.password = if self.transient { "3939".into() } else { self.pin.clone() };
+                self.password = if self.transient {
+                    "3939".into()
+                } else {
+                    self.pin.clone()
+                };
                 let (.., b_pub) = self.srp();
-                (2, tlv8_encode(&[(6, vec![2]), (2, self.salt.to_vec()), (3, pad(&b_pub))]))
+                (
+                    2,
+                    tlv8_encode(&[(6, vec![2]), (2, self.salt.to_vec()), (3, pad(&b_pub))]),
+                )
             }
             [3] => {
                 let (n, g, _, v, b_pub) = self.srp();
@@ -138,7 +157,14 @@ impl FakeReceiver {
                     .map(|(a, b)| a ^ b)
                     .collect();
                 let (a_nat, b_nat) = (a_pub.to_bytes_be(), b_pub.to_bytes_be());
-                let m1 = h(&[&hxor, &h(&[b"Pair-Setup"]), &self.salt, &a_nat, &b_nat, &key]);
+                let m1 = h(&[
+                    &hxor,
+                    &h(&[b"Pair-Setup"]),
+                    &self.salt,
+                    &a_nat,
+                    &b_nat,
+                    &key,
+                ]);
                 if find(&items, 4) != Some(&m1[..]) {
                     return (4, tlv8_encode(&[(6, vec![4]), (7, vec![2])]));
                 }
@@ -149,23 +175,36 @@ impl FakeReceiver {
             [5] => {
                 let key = self.setup_key.clone().unwrap();
                 let enc_key = hkdf(&key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
-                let sub = tlv8_decode(&open(&enc_key, b"PS-Msg05", find(&items, 5).unwrap())).unwrap();
+                let sub =
+                    tlv8_decode(&open(&enc_key, b"PS-Msg05", find(&items, 5).unwrap())).unwrap();
                 let id = find(&sub, 1).unwrap().to_vec();
                 let ltpk: [u8; 32] = find(&sub, 3).unwrap().try_into().unwrap();
                 let sig: [u8; 64] = find(&sub, 0x0a).unwrap().try_into().unwrap();
-                let x = hkdf(&key, "Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info");
+                let x = hkdf(
+                    &key,
+                    "Pair-Setup-Controller-Sign-Salt",
+                    "Pair-Setup-Controller-Sign-Info",
+                );
                 VerifyingKey::from_bytes(&ltpk)
                     .unwrap()
                     .verify(&[&x[..], &id, &ltpk].concat(), &Signature::from_bytes(&sig))
                     .expect("controller M5 signature");
                 self.acl = find(&sub, 0x12).map(<[u8]>::to_vec);
                 self.controller = Some((id, ltpk));
-                let ax = hkdf(&key, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
+                let ax = hkdf(
+                    &key,
+                    "Pair-Setup-Accessory-Sign-Salt",
+                    "Pair-Setup-Accessory-Sign-Info",
+                );
                 let our = self.ltsk.verifying_key().to_bytes();
                 let rid = self.m6_id.as_slice();
                 let sig = self.ltsk.sign(&[&ax[..], rid, &our].concat()).to_bytes();
-                let sub = tlv8_encode(&[(1, rid.to_vec()), (3, our.to_vec()), (0x0a, sig.to_vec())]);
-                (6, tlv8_encode(&[(6, vec![6]), (5, seal(&enc_key, b"PS-Msg06", &sub))]))
+                let sub =
+                    tlv8_encode(&[(1, rid.to_vec()), (3, our.to_vec()), (0x0a, sig.to_vec())]);
+                (
+                    6,
+                    tlv8_encode(&[(6, vec![6]), (5, seal(&enc_key, b"PS-Msg06", &sub))]),
+                )
             }
             other => panic!("unexpected pair-setup state {other:?}"),
         }
@@ -179,16 +218,34 @@ impl FakeReceiver {
                 let secret = StaticSecret::from([0x33u8; 32]);
                 let server = PublicKey::from(&secret).to_bytes();
                 let shared = secret.diffie_hellman(&PublicKey::from(client)).to_bytes();
-                let key = hkdf(&shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
+                let key = hkdf(
+                    &shared,
+                    "Pair-Verify-Encrypt-Salt",
+                    "Pair-Verify-Encrypt-Info",
+                );
                 let rid = self.verify_id.as_slice();
-                let sig = self.ltsk.sign(&[&server[..], rid, &client].concat()).to_bytes();
+                let sig = self
+                    .ltsk
+                    .sign(&[&server[..], rid, &client].concat())
+                    .to_bytes();
                 let sub = tlv8_encode(&[(1, rid.to_vec()), (0x0a, sig.to_vec())]);
                 self.verify = Some((server, client, shared));
-                (2, tlv8_encode(&[(6, vec![2]), (3, server.to_vec()), (5, seal(&key, b"PV-Msg02", &sub))]))
+                (
+                    2,
+                    tlv8_encode(&[
+                        (6, vec![2]),
+                        (3, server.to_vec()),
+                        (5, seal(&key, b"PV-Msg02", &sub)),
+                    ]),
+                )
             }
             [3] => {
                 let (server, client, shared) = self.verify.take().unwrap();
-                let key = hkdf(&shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
+                let key = hkdf(
+                    &shared,
+                    "Pair-Verify-Encrypt-Salt",
+                    "Pair-Verify-Encrypt-Info",
+                );
                 let sub = tlv8_decode(&open(&key, b"PV-Msg03", find(&items, 5).unwrap())).unwrap();
                 let id = find(&sub, 1).unwrap();
                 let sig: [u8; 64] = find(&sub, 0x0a).unwrap().try_into().unwrap();
@@ -196,7 +253,10 @@ impl FakeReceiver {
                     cid == id
                         && VerifyingKey::from_bytes(ltpk)
                             .unwrap()
-                            .verify(&[&client[..], id, &server].concat(), &Signature::from_bytes(&sig))
+                            .verify(
+                                &[&client[..], id, &server].concat(),
+                                &Signature::from_bytes(&sig),
+                            )
                             .is_ok()
                 });
                 if !ok {
@@ -211,7 +271,12 @@ impl FakeReceiver {
 }
 
 impl Transport for FakeReceiver {
-    async fn post(&mut self, path: &str, content_type: &str, body: Vec<u8>) -> Result<Vec<u8>, PairError> {
+    async fn post(
+        &mut self,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, PairError> {
         if path != "/pair-pin-start" {
             assert_eq!(content_type, "application/octet-stream");
         }

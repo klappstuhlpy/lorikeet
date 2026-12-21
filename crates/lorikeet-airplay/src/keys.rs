@@ -17,7 +17,10 @@ pub const CORE_UTILS_MASK: u64 = 1 << 38 | 1 << 43 | 1 << 46 | 1 << 48;
 /// `AirPlayStreamIV`.
 pub fn video_aes_key_iv(shk: &[u8], stream_id: u64) -> ([u8; 16], [u8; 16]) {
     let h = |label: &str| -> [u8; 16] {
-        let d = Sha512::new().chain_update(format!("{label}{stream_id}")).chain_update(shk).finalize();
+        let d = Sha512::new()
+            .chain_update(format!("{label}{stream_id}"))
+            .chain_update(shk)
+            .finalize();
         d[..16].try_into().expect("SHA-512 is 64 bytes")
     };
     (h("AirPlayStreamKey"), h("AirPlayStreamIV"))
@@ -25,13 +28,19 @@ pub fn video_aes_key_iv(shk: &[u8], stream_id: u64) -> ([u8; 16], [u8; 16]) {
 
 fn hkdf32(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    Hkdf::<Sha512>::new(Some(salt), ikm).expand(info, &mut out).expect("32 bytes is a valid HKDF-SHA512 length");
+    Hkdf::<Sha512>::new(Some(salt), ikm)
+        .expand(info, &mut out)
+        .expect("32 bytes is a valid HKDF-SHA512 length");
     out
 }
 
 /// ChaCha20-Poly1305 key for the sender->receiver mirror data stream.
 pub fn data_stream_key(shared: &[u8], stream_id: u64) -> [u8; 32] {
-    hkdf32(shared, format!("DataStream-Salt{stream_id}").as_bytes(), b"DataStream-Output-Encryption-Key")
+    hkdf32(
+        shared,
+        format!("DataStream-Salt{stream_id}").as_bytes(),
+        b"DataStream-Output-Encryption-Key",
+    )
 }
 
 /// Event channel keys as (read, write) for the sender: the receiver's requests are sealed
@@ -50,7 +59,10 @@ mod tests {
     #[test]
     fn video_key_uses_decimal_stream_id_prefix() {
         let (k, iv) = video_aes_key_iv(&[7u8; 16], 42);
-        let want = Sha512::new().chain_update(b"AirPlayStreamKey42").chain_update([7u8; 16]).finalize();
+        let want = Sha512::new()
+            .chain_update(b"AirPlayStreamKey42")
+            .chain_update([7u8; 16])
+            .finalize();
         assert_eq!(k[..], want[..16]);
         assert_ne!(k, iv);
     }

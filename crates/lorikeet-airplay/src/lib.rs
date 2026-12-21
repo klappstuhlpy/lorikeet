@@ -18,12 +18,18 @@ mod control;
 mod keys;
 mod mirror_packet;
 mod session;
-mod timing;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod timing;
 
-pub use keys::{data_stream_key, video_aes_key_iv, CORE_UTILS_MASK, FEATURE_FAIRPLAY, FEATURE_STREAM_CONNECTIONS};
-pub use mirror_packet::{avcc_is_keyframe, encode_mirror_packet, new_ctr, ChaChaStream, Ctr, PacketKind, StreamCipher, HEADER_LEN};
+pub use keys::{
+    data_stream_key, video_aes_key_iv, CORE_UTILS_MASK, FEATURE_FAIRPLAY,
+    FEATURE_STREAM_CONNECTIONS,
+};
+pub use mirror_packet::{
+    avcc_is_keyframe, encode_mirror_packet, new_ctr, ChaChaStream, Ctr, PacketKind, StreamCipher,
+    HEADER_LEN,
+};
 pub use session::{pair, Session, VideoParams, AUDIO_LATENCY_SAMPLES, VIDEO_LATENCY};
 pub use timing::{compact, timing_reply};
 

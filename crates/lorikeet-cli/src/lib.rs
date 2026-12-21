@@ -55,7 +55,14 @@ pub fn controller_id() -> String {
     let mut u = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut u);
     let h: String = u.iter().map(|b| format!("{b:02X}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 /// The receiver the user named: by IP address, name or device id (case-insensitive). Only its
@@ -80,7 +87,10 @@ pub fn pick(found: &[Receiver], target: &str) -> Option<Receiver> {
 
 /// Encoder size for a `w`x`h` source: fits 1920x1080 keeping the aspect ratio, even sides.
 pub fn fit_1080p(w: u32, h: u32) -> (u32, u32) {
-    let scale = f64::min(1.0, f64::min(1920.0 / w.max(1) as f64, 1080.0 / h.max(1) as f64));
+    let scale = f64::min(
+        1.0,
+        f64::min(1920.0 / w.max(1) as f64, 1080.0 / h.max(1) as f64),
+    );
     let even = |v: f64| ((v as u32) & !1).max(2);
     (even(w as f64 * scale), even(h as f64 * scale))
 }
@@ -104,7 +114,14 @@ pub struct Video {
 /// Connects to `r` and mirrors until `stop` resolves (TEARDOWN, `Ok`) or the receiver goes
 /// away (`Err(Disconnected)`, noticed within 5 s). `audio` is the system-audio loopback;
 /// silence is sent while it delivers nothing (or when it is `None`).
-pub async fn mirror(r: &Receiver, creds: &Credentials, video: Video, audio: Option<mpsc::Receiver<PcmChunk>>, opts: SendOptions, stop: impl Future<Output = ()>) -> Result<(), SendError> {
+pub async fn mirror(
+    r: &Receiver,
+    creds: &Credentials,
+    video: Video,
+    audio: Option<mpsc::Receiver<PcmChunk>>,
+    opts: SendOptions,
+    stop: impl Future<Output = ()>,
+) -> Result<(), SendError> {
     mirror_notify(r, creds, video, audio, opts, stop, || {}).await
 }
 
@@ -118,14 +135,35 @@ pub async fn mirror_notify(
     stop: impl Future<Output = ()>,
     connected: impl FnOnce(),
 ) -> Result<(), SendError> {
-    let Video { encoder, first, mut frames } = video;
+    let Video {
+        encoder,
+        first,
+        mut frames,
+    } = video;
     let (width, height) = encoder.encode_size();
-    log::debug!("encoder {} ({}), {width}x{height} at {} kbit/s", encoder.encoder_name(), if encoder.is_hardware() { "hardware" } else { "software" }, opts.bitrate_kbps);
+    log::debug!(
+        "encoder {} ({}), {width}x{height} at {} kbit/s",
+        encoder.encoder_name(),
+        if encoder.is_hardware() {
+            "hardware"
+        } else {
+            "software"
+        },
+        opts.bitrate_kbps
+    );
     tokio::pin!(stop);
     // Pairing, FairPlay and SETUP can take seconds; Ctrl-C must work there too. Dropping the
     // half-built session aborts its background tasks and closes the control connection,
     // which ends the session on the receiver (there is no session URI to TEARDOWN yet).
-    let connect = Session::connect(r, creds, VideoParams { width, height, fps: opts.fps });
+    let connect = Session::connect(
+        r,
+        creds,
+        VideoParams {
+            width,
+            height,
+            fps: opts.fps,
+        },
+    );
     let mut session = tokio::select! {
         biased;
         () = &mut stop => {
@@ -140,7 +178,11 @@ pub async fn mirror_notify(
     log::debug!("session established");
     connected();
     let mut v = VideoState::new(encoder, opts);
-    let mut a = AudioPump { verbatim: opts.verbatim_alac, enabled: true, ..AudioPump::default() };
+    let mut a = AudioPump {
+        verbatim: opts.verbatim_alac,
+        enabled: true,
+        ..AudioPump::default()
+    };
     v.frame(&mut session, first).await?;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -226,8 +268,13 @@ impl VideoState {
         if self.last_encode.elapsed() < IDLE_REFRESH {
             return Ok(());
         }
-        let Some((f, at)) = &self.last else { return Ok(()) };
-        let f = Frame { pts: f.pts + at.elapsed(), ..f.clone() };
+        let Some((f, at)) = &self.last else {
+            return Ok(());
+        };
+        let f = Frame {
+            pts: f.pts + at.elapsed(),
+            ..f.clone()
+        };
         self.encode(s, f).await
     }
 
@@ -238,9 +285,17 @@ impl VideoState {
         }
         let enc = self.enc.clone();
         // The hardware MFT can wait up to ~40 ms for output; keep that off the async workers.
-        let out = tokio::task::spawn_blocking(move || enc.lock().unwrap_or_else(|p| p.into_inner()).encode(&f))
-            .await
-            .map_err(|e| SendError::Encode(EncodeError::InvalidConfig(if e.is_panic() { "encoder panicked" } else { "encoder task cancelled" })))?;
+        let out = tokio::task::spawn_blocking(move || {
+            enc.lock().unwrap_or_else(|p| p.into_inner()).encode(&f)
+        })
+        .await
+        .map_err(|e| {
+            SendError::Encode(EncodeError::InvalidConfig(if e.is_panic() {
+                "encoder panicked"
+            } else {
+                "encoder task cancelled"
+            }))
+        })?;
         match out {
             Ok(packets) => self.send(s, packets).await,
             Err(EncodeError::Timeout) => {
@@ -269,7 +324,11 @@ impl VideoState {
             s.send_video(&p.nals_avcc, p.pts).await.map_err(lost)?;
             self.sent += 1;
             if self.sent == 1 {
-                log::debug!("first video frame sent ({} bytes, keyframe {})", p.nals_avcc.len(), p.is_keyframe);
+                log::debug!(
+                    "first video frame sent ({} bytes, keyframe {})",
+                    p.nals_avcc.len(),
+                    p.is_keyframe
+                );
             }
             self.adapt_bitrate(t.elapsed());
         }
@@ -280,14 +339,19 @@ impl VideoState {
     fn adapt_bitrate(&mut self, write: Duration) {
         let next = if write > BACKLOG_WRITE {
             (self.kbps * 3 / 4).max(MIN_BITRATE_KBPS)
-        } else if self.kbps < self.target_kbps && self.last_rate_change.elapsed() >= BITRATE_RECOVER_AFTER {
+        } else if self.kbps < self.target_kbps
+            && self.last_rate_change.elapsed() >= BITRATE_RECOVER_AFTER
+        {
             (self.kbps + self.target_kbps / 10).min(self.target_kbps)
         } else {
             return;
         };
         self.last_rate_change = Instant::now();
         if next != self.kbps {
-            log::debug!("bitrate {} -> {next} kbit/s (video write took {write:?})", self.kbps);
+            log::debug!(
+                "bitrate {} -> {next} kbit/s (video write took {write:?})",
+                self.kbps
+            );
             self.kbps = next;
             self.enc().set_bitrate(next);
         }
@@ -348,7 +412,8 @@ impl AudioPump {
             } else {
                 lorikeet_audio::try_encode_alac_frame(&pcm)
             };
-            let alac = alac.map_err(|e| SendError::AirPlay(AirPlayError::Io(format!("ALAC: {e}"))))?;
+            let alac =
+                alac.map_err(|e| SendError::AirPlay(AirPlayError::Io(format!("ALAC: {e}"))))?;
             match s.send_audio(&alac, pts).await {
                 Ok(()) => {}
                 Err(AirPlayError::Unsupported(why)) => {
@@ -381,10 +446,21 @@ mod tests {
 
     #[test]
     fn pick_by_name_id_or_ip_keeps_ipv4() {
-        let found = [rx("Living Room", "AA:BB", &["fe80::1", "192.0.2.10"]), rx("Other", "CC", &["10.0.0.2"])];
-        let addrs = |r: Option<Receiver>| r.map(|r| r.addrs.iter().map(ToString::to_string).collect::<Vec<_>>());
-        assert_eq!(addrs(pick(&found, "speicher")), Some(vec!["192.0.2.10".into()]));
-        assert_eq!(addrs(pick(&found, "aa:bb")), Some(vec!["192.0.2.10".into()]));
+        let found = [
+            rx("Living Room", "AA:BB", &["fe80::1", "192.0.2.10"]),
+            rx("Other", "CC", &["10.0.0.2"]),
+        ];
+        let addrs = |r: Option<Receiver>| {
+            r.map(|r| r.addrs.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            addrs(pick(&found, "speicher")),
+            Some(vec!["192.0.2.10".into()])
+        );
+        assert_eq!(
+            addrs(pick(&found, "aa:bb")),
+            Some(vec!["192.0.2.10".into()])
+        );
         assert_eq!(pick(&found, "192.0.2.10").unwrap().name, "Living Room");
         assert_eq!(pick(&found, "10.0.0.2").unwrap().name, "Other");
         assert!(pick(&found, "10.0.0.9").is_none());
@@ -406,7 +482,10 @@ mod tests {
     fn exit_codes() {
         assert_eq!(exit_code(&Ok(())), 0);
         assert_eq!(exit_code(&Err(SendError::Disconnected("x".into()))), 2);
-        assert_eq!(SendError::Disconnected("x".into()).to_string(), "receiver disconnected");
+        assert_eq!(
+            SendError::Disconnected("x".into()).to_string(),
+            "receiver disconnected"
+        );
         assert_eq!(exit_code(&Err(SendError::CaptureEnded)), 1);
     }
 
@@ -415,7 +494,7 @@ mod tests {
         let mut a = AudioPump::default();
         let t0 = Instant::now();
         assert_eq!(a.fill_silence(t0), 0); // starts the clock
-        // 200 ms with no loopback data: about 8820 frames of silence.
+                                           // 200 ms with no loopback data: about 8820 frames of silence.
         let added = a.fill_silence(t0 + Duration::from_millis(200));
         assert!((8800..=8830).contains(&added), "{added}");
         let mut pts = Vec::new();
@@ -424,20 +503,34 @@ mod tests {
             pts.push(p);
         }
         assert_eq!(pts.len(), added as usize / 352);
-        assert_eq!(pts[1] - pts[0], Duration::from_nanos(352 * 1_000_000_000 / 44_100));
+        assert_eq!(
+            pts[1] - pts[0],
+            Duration::from_nanos(352 * 1_000_000_000 / 44_100)
+        );
         // Real audio arriving on time adds no silence.
-        a.push(PcmChunk { samples: vec![7; 4410 * 2], pts: Duration::ZERO });
+        a.push(PcmChunk {
+            samples: vec![7; 4410 * 2],
+            pts: Duration::ZERO,
+        });
         assert_eq!(a.fill_silence(t0 + Duration::from_millis(250)), 0);
         let (pcm, p) = a.next_packet().unwrap();
         assert!(pcm.contains(&7));
-        let step = (p - *pts.last().unwrap()).as_nanos().abs_diff((pts[1] - pts[0]).as_nanos());
-        assert!(step <= 1, "pts continue at one packet per 352 frames (ns rounding)");
+        let step = (p - *pts.last().unwrap())
+            .as_nanos()
+            .abs_diff((pts[1] - pts[0]).as_nanos());
+        assert!(
+            step <= 1,
+            "pts continue at one packet per 352 frames (ns rounding)"
+        );
     }
 
     #[test]
     fn audio_buffer_is_bounded() {
         let mut a = AudioPump::default();
-        a.push(PcmChunk { samples: vec![1; SAMPLE_RATE as usize * 4], pts: Duration::ZERO });
+        a.push(PcmChunk {
+            samples: vec![1; SAMPLE_RATE as usize * 4],
+            pts: Duration::ZERO,
+        });
         assert_eq!(a.pcm.len(), AUDIO_MAX_BUFFER * 2);
     }
 }

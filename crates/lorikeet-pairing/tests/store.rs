@@ -2,7 +2,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use lorikeet_pairing::{decode_credentials, encode_credentials, may_replace, CredentialStore, Credentials, KeyringStore};
+use lorikeet_pairing::{
+    decode_credentials, encode_credentials, may_replace, CredentialStore, Credentials, KeyringStore,
+};
 
 fn creds() -> Credentials {
     Credentials {
@@ -32,7 +34,9 @@ impl CredentialStore for MemStore {
         decode_credentials(self.0.borrow().get(id)?)
     }
     fn save(&self, c: &Credentials) {
-        self.0.borrow_mut().insert(c.receiver_id.clone(), encode_credentials(c));
+        self.0
+            .borrow_mut()
+            .insert(c.receiver_id.clone(), encode_credentials(c));
     }
     fn forget(&self, id: &str) {
         self.0.borrow_mut().remove(id);
@@ -73,7 +77,10 @@ fn debug_does_not_print_key_bytes() {
     c.ltsk = [0xab; 32];
     let s = format!("{c:?}");
     assert!(s.contains("C8:D0:83:00:11:22"));
-    assert!(!s.contains("ab") && !s.contains("171") && !s.contains("[1"), "{s}");
+    assert!(
+        !s.contains("ab") && !s.contains("171") && !s.contains("[1"),
+        "{s}"
+    );
 }
 
 /// Touches the real Windows Credential Manager; run with `cargo test -- --ignored`.
@@ -88,7 +95,10 @@ fn keyring_store_round_trips() {
     let mut rogue = c.clone();
     rogue.peer_ltpk = [9; 32];
     KeyringStore.save(&rogue);
-    assert_eq!(KeyringStore.load(&c.receiver_id).unwrap().peer_ltpk, c.peer_ltpk);
+    assert_eq!(
+        KeyringStore.load(&c.receiver_id).unwrap().peer_ltpk,
+        c.peer_ltpk
+    );
     KeyringStore.forget(&c.receiver_id);
     assert!(KeyringStore.load(&c.receiver_id).is_none());
 }

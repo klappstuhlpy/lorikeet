@@ -35,7 +35,10 @@ pub struct PcmChunk {
 impl PcmChunk {
     /// `frames` stereo sample-frames of digital silence.
     pub fn silence(frames: usize, pts: Duration) -> Self {
-        Self { samples: vec![0; frames * 2], pts }
+        Self {
+            samples: vec![0; frames * 2],
+            pts,
+        }
     }
 }
 
@@ -66,7 +69,9 @@ pub fn try_encode_alac_frame_verbatim(pcm: &[i16]) -> Result<Vec<u8>, AudioError
 fn padded_frame(pcm: &[i16]) -> Result<[i16; ALAC_FRAME_SAMPLES * 2], AudioError> {
     const N: usize = ALAC_FRAME_SAMPLES * 2;
     if !pcm.len().is_multiple_of(2) {
-        return Err(AudioError::InvalidInput("odd number of samples (need interleaved stereo)"));
+        return Err(AudioError::InvalidInput(
+            "odd number of samples (need interleaved stereo)",
+        ));
     }
     if pcm.len() > N {
         return Err(AudioError::InvalidInput("more than 352 stereo frames"));

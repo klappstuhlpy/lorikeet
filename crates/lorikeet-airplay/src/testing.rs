@@ -28,7 +28,10 @@ use tokio::task::JoinHandle;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::control::{decode_request, read_message, write_message, Hap, InRequest};
-use crate::keys::{data_stream_key, event_keys, video_aes_key_iv, CORE_UTILS_MASK, FEATURE_FAIRPLAY, FEATURE_STREAM_CONNECTIONS};
+use crate::keys::{
+    data_stream_key, event_keys, video_aes_key_iv, CORE_UTILS_MASK, FEATURE_FAIRPLAY,
+    FEATURE_STREAM_CONNECTIONS,
+};
 use crate::mirror_packet::{avcc_is_keyframe, new_ctr, Ctr, HEADER_LEN};
 use crate::{Credentials, Receiver};
 
@@ -49,7 +52,12 @@ pub struct FakeOptions {
 
 impl Default for FakeOptions {
     fn default() -> Self {
-        Self { core_utils: true, reject_setup: false, pair_setup_error: 1, video_setup_delay: Duration::ZERO }
+        Self {
+            core_utils: true,
+            reject_setup: false,
+            pair_setup_error: 1,
+            video_setup_delay: Duration::ZERO,
+        }
     }
 }
 
@@ -184,13 +192,20 @@ impl FakeReceiver {
             timing,
         });
         let tasks = vec![
-            accept(control, shared.clone(), |s, io| Box::pin(serve_control(s, io))),
+            accept(control, shared.clone(), |s, io| {
+                Box::pin(serve_control(s, io))
+            }),
             accept(data, shared.clone(), |s, io| Box::pin(serve_data(s, io))),
             accept(event, shared.clone(), |s, io| Box::pin(serve_event(s, io))),
             tokio::spawn(serve_audio(shared.clone(), audio_data, false)),
             tokio::spawn(serve_audio(shared.clone(), audio_ctl, true)),
         ];
-        FakeReceiver { receiver, credentials, shared, tasks }
+        FakeReceiver {
+            receiver,
+            credentials,
+            shared,
+            tasks,
+        }
     }
 
     pub fn stats(&self) -> FakeStats {
@@ -215,7 +230,8 @@ impl FakeReceiver {
     }
 }
 
-type Serve = fn(Arc<Shared>, TcpStream) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+type Serve =
+    fn(Arc<Shared>, TcpStream) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 fn accept(l: TcpListener, s: Arc<Shared>, serve: Serve) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -238,7 +254,9 @@ fn accept(l: TcpListener, s: Arc<Shared>, serve: Serve) -> JoinHandle<()> {
 
 fn hkdf32(ikm: &[u8], salt: &str, info: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
-    Hkdf::<Sha512>::new(Some(salt.as_bytes()), ikm).expand(info.as_bytes(), &mut out).unwrap();
+    Hkdf::<Sha512>::new(Some(salt.as_bytes()), ikm)
+        .expand(info.as_bytes(), &mut out)
+        .unwrap();
     out
 }
 
@@ -250,13 +268,22 @@ fn label_nonce(label: &[u8; 8]) -> chacha20poly1305::Nonce {
 
 fn reply(req: &InRequest, status: u16, body: &[u8]) -> Vec<u8> {
     let cseq = req.header("CSeq").unwrap_or("0");
-    let mut out = format!("RTSP/1.0 {status} X\r\nCSeq: {cseq}\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+    let mut out = format!(
+        "RTSP/1.0 {status} X\r\nCSeq: {cseq}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
     out.extend_from_slice(body);
     out
 }
 
 fn tlv(items: &[(u8, &[u8])]) -> Vec<u8> {
-    tlv8_encode(&items.iter().map(|(t, v)| (*t, v.to_vec())).collect::<Vec<_>>())
+    tlv8_encode(
+        &items
+            .iter()
+            .map(|(t, v)| (*t, v.to_vec()))
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn plist_reply(d: Dictionary) -> Vec<u8> {
@@ -273,13 +300,24 @@ type Verify = Option<([u8; 32], [u8; 32], [u8; 32])>;
 async fn serve_control(s: Arc<Shared>, mut io: TcpStream) {
     let (mut hap, mut raw, mut plain): (Option<Hap>, _, _) = (None, Vec::new(), Vec::new());
     let mut verify: Verify = None;
-    while let Ok(req) = read_message(&mut io, &mut hap, &mut raw, &mut plain, decode_request).await {
+    while let Ok(req) = read_message(&mut io, &mut hap, &mut raw, &mut plain, decode_request).await
+    {
         let mut encrypt_after = None;
         let (status, body) = handle(&s, &req, &mut verify, &mut encrypt_after);
-        if req.method == "SETUP" && s.stats.lock().unwrap().log.last().is_some_and(|l| l == "SETUP video") {
+        if req.method == "SETUP"
+            && s.stats
+                .lock()
+                .unwrap()
+                .log
+                .last()
+                .is_some_and(|l| l == "SETUP video")
+        {
             tokio::time::sleep(s.opts.video_setup_delay).await;
         }
-        if write_message(&mut io, &mut hap, &reply(&req, status, &body)).await.is_err() {
+        if write_message(&mut io, &mut hap, &reply(&req, status, &body))
+            .await
+            .is_err()
+        {
             return;
         }
         if let Some(shared) = encrypt_after {
@@ -289,7 +327,12 @@ async fn serve_control(s: Arc<Shared>, mut io: TcpStream) {
     }
 }
 
-fn handle(s: &Arc<Shared>, req: &InRequest, verify: &mut Verify, encrypt_after: &mut Option<[u8; 32]>) -> (u16, Vec<u8>) {
+fn handle(
+    s: &Arc<Shared>,
+    req: &InRequest,
+    verify: &mut Verify,
+    encrypt_after: &mut Option<[u8; 32]>,
+) -> (u16, Vec<u8>) {
     let path = req.uri.as_str();
     let log = |e: String| s.stat(|st| st.log.push(e));
     match (req.method.as_str(), path) {
@@ -321,45 +364,105 @@ fn handle(s: &Arc<Shared>, req: &InRequest, verify: &mut Verify, encrypt_after: 
         }
         ("SETUP", _) => setup(s, &req.body),
         ("RECORD" | "TEARDOWN" | "GET_PARAMETER" | "SET_PARAMETER", _) | ("POST", "/feedback") => {
-            log(format!("{} {}", req.method, if req.method == "POST" { path } else { "" }).trim().to_string());
+            log(format!(
+                "{} {}",
+                req.method,
+                if req.method == "POST" { path } else { "" }
+            )
+            .trim()
+            .to_string());
             (200, Vec::new())
         }
         _ => (404, Vec::new()),
     }
 }
 
-fn pair_verify(s: &Shared, body: &[u8], verify: &mut Verify, encrypt_after: &mut Option<[u8; 32]>) -> Vec<u8> {
+fn pair_verify(
+    s: &Shared,
+    body: &[u8],
+    verify: &mut Verify,
+    encrypt_after: &mut Option<[u8; 32]>,
+) -> Vec<u8> {
     let fail = || tlv(&[(6, &[4]), (7, &[2])]);
-    let Ok(items) = tlv8_decode(body) else { return fail() };
-    let find = |t: u8| items.iter().find(|(k, _)| *k == t).map(|(_, v)| v.as_slice());
+    let Ok(items) = tlv8_decode(body) else {
+        return fail();
+    };
+    let find = |t: u8| {
+        items
+            .iter()
+            .find(|(k, _)| *k == t)
+            .map(|(_, v)| v.as_slice())
+    };
     match find(6) {
         Some([1]) => {
-            let Some(Ok(client)) = find(3).map(<[u8; 32]>::try_from) else { return fail() };
+            let Some(Ok(client)) = find(3).map(<[u8; 32]>::try_from) else {
+                return fail();
+            };
             let secret = rand32();
             let server = PublicKey::from(&StaticSecret::from(secret)).to_bytes();
-            let shared = StaticSecret::from(secret).diffie_hellman(&PublicKey::from(client)).to_bytes();
-            let key = hkdf32(&shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
-            let sig = s.accessory.sign(&[&server[..], ACCESSORY_ID.as_bytes(), &client].concat());
+            let shared = StaticSecret::from(secret)
+                .diffie_hellman(&PublicKey::from(client))
+                .to_bytes();
+            let key = hkdf32(
+                &shared,
+                "Pair-Verify-Encrypt-Salt",
+                "Pair-Verify-Encrypt-Info",
+            );
+            let sig = s
+                .accessory
+                .sign(&[&server[..], ACCESSORY_ID.as_bytes(), &client].concat());
             let mut inner = tlv(&[(1, ACCESSORY_ID.as_bytes()), (10, &sig.to_bytes())]);
-            let tag = ChaCha20Poly1305::new((&key).into()).encrypt_in_place_detached(&label_nonce(b"PV-Msg02"), &[], &mut inner).unwrap();
+            let tag = ChaCha20Poly1305::new((&key).into())
+                .encrypt_in_place_detached(&label_nonce(b"PV-Msg02"), &[], &mut inner)
+                .unwrap();
             inner.extend_from_slice(&tag);
             *verify = Some((shared, server, client));
             tlv(&[(6, &[2]), (3, &server), (5, &inner)])
         }
         Some([3]) => {
-            let (Some((shared, server, client)), Some(enc)) = (*verify, find(5)) else { return fail() };
-            let key = hkdf32(&shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
-            let Some(split) = enc.len().checked_sub(16) else { return fail() };
+            let (Some((shared, server, client)), Some(enc)) = (*verify, find(5)) else {
+                return fail();
+            };
+            let key = hkdf32(
+                &shared,
+                "Pair-Verify-Encrypt-Salt",
+                "Pair-Verify-Encrypt-Info",
+            );
+            let Some(split) = enc.len().checked_sub(16) else {
+                return fail();
+            };
             let mut ct = enc[..split].to_vec();
             let cipher = ChaCha20Poly1305::new((&key).into());
-            if cipher.decrypt_in_place_detached(&label_nonce(b"PV-Msg03"), &[], &mut ct, enc[split..].into()).is_err() {
+            if cipher
+                .decrypt_in_place_detached(
+                    &label_nonce(b"PV-Msg03"),
+                    &[],
+                    &mut ct,
+                    enc[split..].into(),
+                )
+                .is_err()
+            {
                 return fail();
             }
-            let Ok(inner) = tlv8_decode(&ct) else { return fail() };
-            let get = |t: u8| inner.iter().find(|(k, _)| *k == t).map(|(_, v)| v.as_slice());
-            let (Some(id), Some(Ok(sig))) = (get(1), get(10).map(<[u8; 64]>::try_from)) else { return fail() };
-            let ok = ed25519_dalek::VerifyingKey::from_bytes(&s.controller_ltpk)
-                .is_ok_and(|k| k.verify(&[&client[..], id, &server].concat(), &Signature::from_bytes(&sig)).is_ok());
+            let Ok(inner) = tlv8_decode(&ct) else {
+                return fail();
+            };
+            let get = |t: u8| {
+                inner
+                    .iter()
+                    .find(|(k, _)| *k == t)
+                    .map(|(_, v)| v.as_slice())
+            };
+            let (Some(id), Some(Ok(sig))) = (get(1), get(10).map(<[u8; 64]>::try_from)) else {
+                return fail();
+            };
+            let ok = ed25519_dalek::VerifyingKey::from_bytes(&s.controller_ltpk).is_ok_and(|k| {
+                k.verify(
+                    &[&client[..], id, &server].concat(),
+                    &Signature::from_bytes(&sig),
+                )
+                .is_ok()
+            });
             if !ok {
                 return fail();
             }
@@ -372,14 +475,24 @@ fn pair_verify(s: &Shared, body: &[u8], verify: &mut Verify, encrypt_after: &mut
 }
 
 fn setup(s: &Arc<Shared>, body: &[u8]) -> (u16, Vec<u8>) {
-    let Ok(Value::Dictionary(d)) = plist_from_bytes(body) else { return (400, Vec::new()) };
-    if let Some(tp) = d.get("timingPort").and_then(Value::as_unsigned_integer).and_then(|v| u16::try_from(v).ok()) {
+    let Ok(Value::Dictionary(d)) = plist_from_bytes(body) else {
+        return (400, Vec::new());
+    };
+    if let Some(tp) = d
+        .get("timingPort")
+        .and_then(Value::as_unsigned_integer)
+        .and_then(|v| u16::try_from(v).ok())
+    {
         s.stat(|st| st.sender_timing_port = tp);
     }
     if s.opts.reject_setup {
         return (403, Vec::new());
     }
-    let stream = d.get("streams").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_dictionary);
+    let stream = d
+        .get("streams")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_dictionary);
     let p = s.ports;
     let mut out = Dictionary::new();
     let mut one = Dictionary::new();
@@ -388,14 +501,21 @@ fn setup(s: &Arc<Shared>, body: &[u8]) -> (u16, Vec<u8>) {
             s.stat(|st| st.log.push("SETUP session".into()));
             out.insert("timingPort".into(), uint(p.timing));
             out.insert("eventPort".into(), uint(p.event));
-            if let Some(tp) = d.get("timingPort").and_then(Value::as_unsigned_integer).and_then(|v| u16::try_from(v).ok()) {
+            if let Some(tp) = d
+                .get("timingPort")
+                .and_then(Value::as_unsigned_integer)
+                .and_then(|v| u16::try_from(v).ok())
+            {
                 probe_timing(s, tp);
             }
             return (200, plist_reply(out));
         }
         Some((st, Some(96))) => {
             s.stat(|x| x.log.push("SETUP audio".into()));
-            s.keys.lock().unwrap().audio_key = st.get("shk").and_then(Value::as_data).and_then(|k| k.try_into().ok());
+            s.keys.lock().unwrap().audio_key = st
+                .get("shk")
+                .and_then(Value::as_data)
+                .and_then(|k| k.try_into().ok());
             one.insert("type".into(), uint(96));
             one.insert("dataPort".into(), uint(p.audio_data));
             one.insert("controlPort".into(), uint(p.audio_ctl));
@@ -403,8 +523,14 @@ fn setup(s: &Arc<Shared>, body: &[u8]) -> (u16, Vec<u8>) {
         Some((st, Some(110))) => {
             s.stat(|x| x.log.push("SETUP video".into()));
             let mut k = s.keys.lock().unwrap();
-            k.video_id = st.get("streamConnectionID").and_then(Value::as_unsigned_integer).unwrap_or(0);
-            k.shk = st.get("shk").and_then(Value::as_data).and_then(|v| v.try_into().ok());
+            k.video_id = st
+                .get("streamConnectionID")
+                .and_then(Value::as_unsigned_integer)
+                .unwrap_or(0);
+            k.shk = st
+                .get("shk")
+                .and_then(Value::as_data)
+                .and_then(|v| v.try_into().ok());
             one.insert("type".into(), uint(110));
             one.insert("dataPort".into(), uint(p.data));
         }
@@ -421,7 +547,11 @@ fn probe_timing(s: &Arc<Shared>, port: u16) {
         let mut req = [0u8; 32];
         req[..4].copy_from_slice(&[0x80, 0xd2, 0, 1]);
         req[24..32].copy_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
-        if s.timing.send_to(&req, SocketAddr::new(LOCAL, port)).await.is_err() {
+        if s.timing
+            .send_to(&req, SocketAddr::new(LOCAL, port))
+            .await
+            .is_err()
+        {
             return;
         }
         let mut buf = [0u8; 64];
@@ -434,7 +564,10 @@ fn probe_timing(s: &Arc<Shared>, port: u16) {
                 }
             }
         };
-        if tokio::time::timeout(Duration::from_secs(2), answer).await.is_ok() {
+        if tokio::time::timeout(Duration::from_secs(2), answer)
+            .await
+            .is_ok()
+        {
             s.stat(|st| st.timing_replies += 1);
         }
     });
@@ -525,7 +658,9 @@ async fn serve_audio(s: Arc<Shared>, sock: UdpSocket, control: bool) {
             }
             continue;
         }
-        let Some(key) = s.keys.lock().unwrap().audio_key else { continue };
+        let Some(key) = s.keys.lock().unwrap().audio_key else {
+            continue;
+        };
         if n < 12 + 16 + 8 {
             continue;
         }
@@ -534,7 +669,10 @@ async fn serve_audio(s: Arc<Shared>, sock: UdpSocket, control: bool) {
         let mut nonce = [0u8; 12];
         nonce[4..].copy_from_slice(nonce8);
         let mut ct = ct.to_vec();
-        if ChaCha20Poly1305::new((&key).into()).decrypt_in_place_detached(&nonce.into(), &p[4..12], &mut ct, tag.into()).is_ok() {
+        if ChaCha20Poly1305::new((&key).into())
+            .decrypt_in_place_detached(&nonce.into(), &p[4..12], &mut ct, tag.into())
+            .is_ok()
+        {
             s.stat(|st| st.audio_packets += 1);
         }
     }

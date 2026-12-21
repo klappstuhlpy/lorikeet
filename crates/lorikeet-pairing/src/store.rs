@@ -61,15 +61,25 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
 /// Line format: `v2`, receiver id, accessory id, controller id, hex ltsk, hex ltpk, hex peer ltpk.
 #[doc(hidden)]
 pub fn encode_credentials(c: &Credentials) -> String {
-    [VERSION, &c.receiver_id, &c.accessory_id, &c.controller_id, &hex(&c.ltsk), &hex(&c.ltpk), &hex(&c.peer_ltpk)]
-        .join("\n")
+    [
+        VERSION,
+        &c.receiver_id,
+        &c.accessory_id,
+        &c.controller_id,
+        &hex(&c.ltsk),
+        &hex(&c.ltpk),
+        &hex(&c.peer_ltpk),
+    ]
+    .join("\n")
 }
 
 #[doc(hidden)]
 pub fn decode_credentials(s: &str) -> Option<Credentials> {
     let f: Vec<&str> = s.split('\n').collect();
     match f.as_slice() {
-        [VERSION, rid, aid, cid, ltsk, ltpk, peer] if [rid, aid, cid].iter().all(|i| valid_id(i.as_bytes())) => {
+        [VERSION, rid, aid, cid, ltsk, ltpk, peer]
+            if [rid, aid, cid].iter().all(|i| valid_id(i.as_bytes())) =>
+        {
             Some(Credentials {
                 receiver_id: (*rid).to_owned(),
                 accessory_id: (*aid).to_owned(),

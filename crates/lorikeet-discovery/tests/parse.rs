@@ -5,7 +5,9 @@ use std::{collections::HashMap, net::IpAddr};
 fn fixture() -> HashMap<String, String> {
     serde_json::from_str(include_str!("fixtures/appletv_txt.json")).unwrap()
 }
-fn ip(s: &str) -> IpAddr { s.parse().unwrap() }
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
 
 #[test]
 fn parses_appletv() {

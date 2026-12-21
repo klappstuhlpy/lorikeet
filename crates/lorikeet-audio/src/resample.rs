@@ -11,7 +11,12 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(from_hz: u32, to_hz: u32, channels: usize) -> Self {
-        Self { channels, step: f64::from(from_hz) / f64::from(to_hz), pos: 0.0, prev: None }
+        Self {
+            channels,
+            step: f64::from(from_hz) / f64::from(to_hz),
+            pos: 0.0,
+            prev: None,
+        }
     }
 
     /// Feed interleaved frames; returns resampled interleaved frames. State carries
@@ -24,7 +29,13 @@ impl Resampler {
         }
         let prev = self.prev.take().unwrap_or_else(|| input[..ch].to_vec());
         // virtual sequence: [prev, input...]; index i -> frame i
-        let frame = |i: usize, c: usize| if i == 0 { prev[c] } else { input[(i - 1) * ch + c] };
+        let frame = |i: usize, c: usize| {
+            if i == 0 {
+                prev[c]
+            } else {
+                input[(i - 1) * ch + c]
+            }
+        };
         let mut out = Vec::with_capacity((n as f64 / self.step) as usize * ch + ch);
         while (self.pos as usize) < n {
             let i = self.pos as usize;

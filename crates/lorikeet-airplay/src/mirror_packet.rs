@@ -45,7 +45,10 @@ pub struct ChaChaStream {
 
 impl ChaChaStream {
     pub fn new(key: &[u8; 32]) -> Self {
-        Self { aead: ChaCha20Poly1305::new(key.into()), counter: 0 }
+        Self {
+            aead: ChaCha20Poly1305::new(key.into()),
+            counter: 0,
+        }
     }
 }
 
@@ -82,11 +85,21 @@ pub fn header(kind: PacketKind, ntp_ts: u64, size: u32) -> [u8; HEADER_LEN] {
 /// # Panics
 /// If the payload (plus tag) does not fit the 32-bit size field; the session caps video at
 /// 16 MiB and codec config at 64 KiB before calling.
-pub fn encode_mirror_packet(kind: PacketKind, ntp_ts: u64, payload: &[u8], cipher: &mut StreamCipher) -> Vec<u8> {
+pub fn encode_mirror_packet(
+    kind: PacketKind,
+    ntp_ts: u64,
+    payload: &[u8],
+    cipher: &mut StreamCipher,
+) -> Vec<u8> {
     let mut body = payload.to_vec();
     let video = matches!(kind, PacketKind::Video { .. });
-    let tag_len = if video && matches!(cipher, StreamCipher::ChaCha(_)) { 16 } else { 0 };
-    let size = u32::try_from(payload.len() + tag_len).expect("mirror payload exceeds the 32-bit size field");
+    let tag_len = if video && matches!(cipher, StreamCipher::ChaCha(_)) {
+        16
+    } else {
+        0
+    };
+    let size = u32::try_from(payload.len() + tag_len)
+        .expect("mirror payload exceeds the 32-bit size field");
     let hdr = header(kind, ntp_ts, size);
     if video {
         match cipher {

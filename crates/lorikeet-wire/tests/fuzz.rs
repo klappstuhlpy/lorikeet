@@ -1,16 +1,30 @@
 use lorikeet_wire::*;
 
-fn rng(s: &mut u64) -> u64 { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; *s }
+fn rng(s: &mut u64) -> u64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    *s
+}
 
 #[test]
 fn random_bytes_never_panic() {
     let mut s = 0x9E3779B97F4A7C15u64;
-    let seeds: [&[u8]; 3] = [b"RTSP/1.0 200 OK\r\nContent-Length: 4\r\n\r\nabcd", b"HTTP/1.1 200 OK\r\nA: b\r\n\r\n", b""];
+    let seeds: [&[u8]; 3] = [
+        b"RTSP/1.0 200 OK\r\nContent-Length: 4\r\n\r\nabcd",
+        b"HTTP/1.1 200 OK\r\nA: b\r\n\r\n",
+        b"",
+    ];
     for i in 0..20000 {
         let mut v: Vec<u8> = seeds[i % 3].to_vec();
         for _ in 0..(rng(&mut s) % 40) {
             let r = rng(&mut s);
-            if v.is_empty() || r % 3 == 0 { v.push(r as u8) } else { let n = v.len(); v[(r >> 8) as usize % n] = (r >> 24) as u8 }
+            if v.is_empty() || r.is_multiple_of(3) {
+                v.push(r as u8)
+            } else {
+                let n = v.len();
+                v[(r >> 8) as usize % n] = (r >> 24) as u8
+            }
         }
         let _ = decode_response(&v);
         let _ = tlv8_decode(&v);
@@ -22,8 +36,18 @@ fn seed_plist() -> Vec<u8> {
     use plist::Value as V;
     let d = V::Dictionary(
         [
-            ("a".to_string(), V::Array(vec![V::Integer(1.into()), V::String("x".into()), V::Data(vec![7; 300])])),
-            ("b".to_string(), V::Dictionary([("c".to_string(), V::Boolean(true))].into_iter().collect())),
+            (
+                "a".to_string(),
+                V::Array(vec![
+                    V::Integer(1.into()),
+                    V::String("x".into()),
+                    V::Data(vec![7; 300]),
+                ]),
+            ),
+            (
+                "b".to_string(),
+                V::Dictionary([("c".to_string(), V::Boolean(true))].into_iter().collect()),
+            ),
         ]
         .into_iter()
         .collect(),
@@ -43,8 +67,16 @@ fn plist_trailer_and_body_mutations() {
         for _ in 0..(1 + rng(&mut s) % 4) {
             let r = rng(&mut s);
             // 2/3 of mutations hit the 32-byte trailer, the rest the body
-            let i = if r % 3 != 0 { n - 32 + (r >> 8) as usize % 32 } else { (r >> 8) as usize % n };
-            v[i] = if r % 5 == 0 { 0xFF } else { (r >> 24) as u8 };
+            let i = if !r.is_multiple_of(3) {
+                n - 32 + (r >> 8) as usize % 32
+            } else {
+                (r >> 8) as usize % n
+            };
+            v[i] = if r.is_multiple_of(5) {
+                0xFF
+            } else {
+                (r >> 24) as u8
+            };
         }
         let c = std::time::Instant::now();
         let _ = plist_from_bytes(&v);
@@ -63,7 +95,9 @@ fn plist_lying_object_count_rejected() {
 
 #[test]
 fn plist_xml_rejected() {
-    assert!(plist_from_bytes(b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>").is_err());
+    assert!(
+        plist_from_bytes(b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>").is_err()
+    );
 }
 
 #[test]
@@ -83,14 +117,18 @@ fn plist_deep_nesting_rejected_without_crash() {
         }
     }
     let table = b.len() as u64;
-    for o in offs { b.extend(o.to_be_bytes()); }
+    for o in offs {
+        b.extend(o.to_be_bytes());
+    }
     b.extend([0u8; 6]);
     b.extend([4, 4]);
     b.extend((n as u64).to_be_bytes());
     b.extend(0u64.to_be_bytes());
     b.extend(table.to_be_bytes());
-    let h = std::thread::Builder::new().stack_size(512 * 1024)
-        .spawn(move || plist_from_bytes(&b).is_err()).unwrap();
+    let h = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || plist_from_bytes(&b).is_err())
+        .unwrap();
     assert!(h.join().unwrap());
 }
 
@@ -108,7 +146,11 @@ fn tlv8_seed_mutations() {
         for _ in 0..(1 + rng(&mut s) % 3) {
             let r = rng(&mut s);
             let n = v.len();
-            let idx = if r % 2 == 0 { 1.min(n - 1) } else { (r >> 8) as usize % n };
+            let idx = if r.is_multiple_of(2) {
+                1.min(n - 1)
+            } else {
+                (r >> 8) as usize % n
+            };
             v[idx] = (r >> 24) as u8;
         }
         let _ = tlv8_decode(&v);
@@ -119,9 +161,14 @@ fn tlv8_seed_mutations() {
 fn bplist(objs: &[Vec<u8>], top: u64) -> Vec<u8> {
     let mut b = b"bplist00".to_vec();
     let mut offs = vec![];
-    for o in objs { offs.push(b.len() as u16); b.extend(o); }
+    for o in objs {
+        offs.push(b.len() as u16);
+        b.extend(o);
+    }
     let tab = b.len() as u64;
-    for o in offs { b.extend(o.to_be_bytes()); }
+    for o in offs {
+        b.extend(o.to_be_bytes());
+    }
     b.extend([0u8; 6]);
     b.extend([2, 1]);
     b.extend((objs.len() as u64).to_be_bytes());
@@ -133,7 +180,9 @@ fn bplist(objs: &[Vec<u8>], top: u64) -> Vec<u8> {
 #[test]
 fn plist_shared_pair_expansion_rejected_fast() {
     let mut objs = vec![vec![0xA0]];
-    for i in 1..=20u8 { objs.push(vec![0xA2, i - 1, i - 1]); }
+    for i in 1..=20u8 {
+        objs.push(vec![0xA2, i - 1, i - 1]);
+    }
     let b = bplist(&objs, 20);
     assert!(b.len() < 1024);
     let t = std::time::Instant::now();
@@ -141,7 +190,9 @@ fn plist_shared_pair_expansion_rejected_fast() {
     assert!(t.elapsed().as_millis() < 1000);
     // 40 levels as well
     let mut objs = vec![vec![0xA0]];
-    for i in 1..=40u8 { objs.push(vec![0xA2, i - 1, i - 1]); }
+    for i in 1..=40u8 {
+        objs.push(vec![0xA2, i - 1, i - 1]);
+    }
     assert!(plist_from_bytes(&bplist(&objs, 40)).is_err());
 }
 

@@ -4,8 +4,8 @@ mod hap;
 mod store;
 
 pub use hap::{
-    control_keys, pair_pin_start, pair_setup_pin, pair_setup_transient, pair_verify, srp_client, SrpClientProof, HKP_LEGACY, HKP_SCREEN_CAPTURE, HKP_TRANSIENT,
-    SCREEN_CAPTURE_ACL,
+    control_keys, pair_pin_start, pair_setup_pin, pair_setup_transient, pair_verify, srp_client,
+    SrpClientProof, HKP_LEGACY, HKP_SCREEN_CAPTURE, HKP_TRANSIENT, SCREEN_CAPTURE_ACL,
 };
 pub use store::{decode_credentials, encode_credentials, may_replace, KeyringStore};
 
@@ -34,7 +34,12 @@ pub enum PairError {
 /// One HTTP-style POST on the receiver's control connection; returns the response body.
 #[allow(async_fn_in_trait)]
 pub trait Transport {
-    async fn post(&mut self, path: &str, content_type: &str, body: Vec<u8>) -> Result<Vec<u8>, PairError>;
+    async fn post(
+        &mut self,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, PairError>;
 }
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]

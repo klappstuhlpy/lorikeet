@@ -24,10 +24,12 @@ use std::time::{Duration, Instant};
 
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::ChaCha20Poly1305;
-use lorikeet_fairplay::{derive_stream_master_key, encrypt_stream_key, fp_confirm_m4, fp_setup_phase1, fp_setup_phase2};
+use lorikeet_fairplay::{
+    derive_stream_master_key, encrypt_stream_key, fp_confirm_m4, fp_setup_phase1, fp_setup_phase2,
+};
 use lorikeet_pairing::{
-    pair_pin_start, pair_setup_pin, pair_verify, CredentialStore, Credentials, PairError, SessionKeys, HKP_LEGACY,
-    HKP_SCREEN_CAPTURE,
+    pair_pin_start, pair_setup_pin, pair_verify, CredentialStore, Credentials, PairError,
+    SessionKeys, HKP_LEGACY, HKP_SCREEN_CAPTURE,
 };
 use lorikeet_wire::{plist_from_bytes, plist_to_bytes};
 use plist::{Dictionary, Value};
@@ -38,9 +40,17 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{watch, Mutex};
 use tokio::task::JoinHandle;
 
-use crate::control::{connect_any, decode_request, ok_reply, read_message, write_message, Control, Hap, PairTransport, REQUEST_TIMEOUT};
-use crate::keys::{data_stream_key, event_keys, video_aes_key_iv, CORE_UTILS_MASK, FEATURE_FAIRPLAY, FEATURE_STREAM_CONNECTIONS};
-use crate::mirror_packet::{avcc_is_keyframe, encode_mirror_packet, header, new_ctr, ChaChaStream, PacketKind, StreamCipher};
+use crate::control::{
+    connect_any, decode_request, ok_reply, read_message, write_message, Control, Hap,
+    PairTransport, REQUEST_TIMEOUT,
+};
+use crate::keys::{
+    data_stream_key, event_keys, video_aes_key_iv, CORE_UTILS_MASK, FEATURE_FAIRPLAY,
+    FEATURE_STREAM_CONNECTIONS,
+};
+use crate::mirror_packet::{
+    avcc_is_keyframe, encode_mirror_packet, header, new_ctr, ChaChaStream, PacketKind, StreamCipher,
+};
 use crate::timing::{self, compact, ntp_at, Rebase};
 use crate::{AirPlayError, Receiver};
 
@@ -132,7 +142,12 @@ fn io_err(e: std::io::Error) -> AirPlayError {
 /// succeeded. Tries `X-Apple-HKP: 5` (screen capture) first and HKP 3 if the receiver
 /// rejects that pairing type. `pin` is asked once per attempt, after the receiver shows the
 /// code; `None` cancels. Nothing is saved on any error.
-pub async fn pair<F, Fut>(r: &Receiver, controller_id: &str, mut pin: F, store: &impl CredentialStore) -> Result<Credentials, AirPlayError>
+pub async fn pair<F, Fut>(
+    r: &Receiver,
+    controller_id: &str,
+    mut pin: F,
+    store: &impl CredentialStore,
+) -> Result<Credentials, AirPlayError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Option<String>>,
@@ -140,10 +155,16 @@ where
     let mut last = AirPlayError::NoAddress;
     for hkp in [HKP_SCREEN_CAPTURE, HKP_LEGACY] {
         let mut ctl = Control::new(connect_any(&r.addrs, r.port).await?);
-        let mut t = PairTransport { ctl: &mut ctl, hkp, client_id: controller_id };
+        let mut t = PairTransport {
+            ctl: &mut ctl,
+            hkp,
+            client_id: controller_id,
+        };
         let attempt = async {
             pair_pin_start(&mut t).await?;
-            let Some(code) = pin().await else { return Err(AirPlayError::Cancelled) };
+            let Some(code) = pin().await else {
+                return Err(AirPlayError::Cancelled);
+            };
             let c = pair_setup_pin(&mut t, code.trim(), controller_id, &r.id).await?;
             pair_verify(&mut t, &c).await?;
             Ok(c)
@@ -171,7 +192,9 @@ where
 fn hkp_rejected(e: &PairError) -> bool {
     match e {
         PairError::Rejected(c) => matches!(c, 1 | 6),
-        PairError::Transport(m) => crate::control::http_status(m).is_some_and(|s| (400..500).contains(&s)),
+        PairError::Transport(m) => {
+            crate::control::http_status(m).is_some_and(|s| (400..500).contains(&s))
+        }
         _ => false,
     }
 }
@@ -184,12 +207,27 @@ fn ignore_reset(e: std::io::Error) -> Result<usize, AirPlayError> {
     }
 }
 
-async fn verified_control(r: &Receiver, c: &Credentials) -> Result<(Control, SessionKeys), AirPlayError> {
+async fn verified_control(
+    r: &Receiver,
+    c: &Credentials,
+) -> Result<(Control, SessionKeys), AirPlayError> {
     let mut last = AirPlayError::NoAddress;
     for hkp in [HKP_SCREEN_CAPTURE, HKP_LEGACY] {
         let mut ctl = Control::new(connect_any(&r.addrs, r.port).await?);
-        log::debug!("control connected to {:?}; pair-verify with X-Apple-HKP {hkp}", ctl.peer().ok());
-        match pair_verify(&mut PairTransport { ctl: &mut ctl, hkp, client_id: &c.controller_id }, c).await {
+        log::debug!(
+            "control connected to {:?}; pair-verify with X-Apple-HKP {hkp}",
+            ctl.peer().ok()
+        );
+        match pair_verify(
+            &mut PairTransport {
+                ctl: &mut ctl,
+                hkp,
+                client_id: &c.controller_id,
+            },
+            c,
+        )
+        .await
+        {
             Ok(keys) => {
                 log::debug!("pair-verify ok (HKP {hkp}); control channel now encrypted");
                 ctl.encrypt(&keys.control_write, &keys.control_read);
@@ -215,24 +253,44 @@ struct FairPlay {
 async fn fairplay(ctl: &mut Control, shared: &[u8]) -> Result<Option<FairPlay>, AirPlayError> {
     let (mut fp, m1) = fp_setup_phase1();
     let et = [("X-Apple-ET", "32")];
-    let r = ctl.request("POST", "/fp-setup", &et, Some(OCTETS), m1, REQUEST_TIMEOUT).await?;
+    let r = ctl
+        .request("POST", "/fp-setup", &et, Some(OCTETS), m1, REQUEST_TIMEOUT)
+        .await?;
     match r.status {
         200 => {}
         404 => {
             log::debug!("receiver has no /fp-setup (404): FairPlay skipped");
             return Ok(None);
         }
-        status => return Err(AirPlayError::Status { what: "fp-setup m1", status }),
+        status => {
+            return Err(AirPlayError::Status {
+                what: "fp-setup m1",
+                status,
+            })
+        }
     }
     let m3 = fp_setup_phase2(&mut fp, &r.body)?;
     log::debug!("FairPlay m2 accepted, sending m3");
-    let m4 = ctl.call("fp-setup m3", "POST", "/fp-setup", &et, Some(OCTETS), m3.clone()).await?;
+    let m4 = ctl
+        .call(
+            "fp-setup m3",
+            "POST",
+            "/fp-setup",
+            &et,
+            Some(OCTETS),
+            m3.clone(),
+        )
+        .await?;
     fp_confirm_m4(&fp, &m3, &m4.body)?;
     log::debug!("FairPlay m4 confirmed");
     let raw: [u8; 16] = rand_bytes();
     let ekey = encrypt_stream_key(&fp, &raw)?;
     // pair-verify sent X-Apple-PD: 1, which asks the receiver to mix in the shared secret.
-    Ok(Some(FairPlay { ekey, eiv: rand_bytes(), key: derive_stream_master_key(&raw, Some(shared)) }))
+    Ok(Some(FairPlay {
+        ekey,
+        eiv: rand_bytes(),
+        key: derive_stream_master_key(&raw, Some(shared)),
+    }))
 }
 
 fn uint(v: u64) -> Value {
@@ -249,7 +307,10 @@ fn port_at(d: &Dictionary, k: &str) -> u16 {
 
 fn streams(v: Vec<Dictionary>) -> Dictionary {
     let mut d = Dictionary::new();
-    d.insert("streams".into(), Value::Array(v.into_iter().map(Value::Dictionary).collect()));
+    d.insert(
+        "streams".into(),
+        Value::Array(v.into_iter().map(Value::Dictionary).collect()),
+    );
     d
 }
 
@@ -259,19 +320,30 @@ fn reply_dict(body: &[u8]) -> Result<Dictionary, AirPlayError> {
     }
     match plist_from_bytes(body).map_err(|e| AirPlayError::Protocol(e.to_string()))? {
         Value::Dictionary(d) => Ok(d),
-        _ => Err(AirPlayError::Protocol("SETUP reply is not a dictionary".into())),
+        _ => Err(AirPlayError::Protocol(
+            "SETUP reply is not a dictionary".into(),
+        )),
     }
 }
 
 /// First stream of `kind` in a SETUP reply.
 fn reply_stream(d: &Dictionary, kind: u64) -> Option<&Dictionary> {
-    d.get("streams")?.as_array()?.iter().filter_map(Value::as_dictionary).find(|s| int_at(s, "type") == kind)
+    d.get("streams")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_dictionary)
+        .find(|s| int_at(s, "type") == kind)
 }
 
 /// (data, control) ports of a screen-audio stream; `streamConnections` overrides legacy keys.
 fn audio_ports(s: &Dictionary) -> (u16, u16) {
     let conn = |k: &str| {
-        s.get("streamConnections")?.as_dictionary()?.get(k)?.as_dictionary().map(|d| port_at(d, "streamConnectionKeyPort")).filter(|p| *p > 0)
+        s.get("streamConnections")?
+            .as_dictionary()?
+            .get(k)?
+            .as_dictionary()
+            .map(|d| port_at(d, "streamConnectionKeyPort"))
+            .filter(|p| *p > 0)
     };
     (
         conn("streamConnectionTypeRTP").unwrap_or(port_at(s, "dataPort")),
@@ -279,9 +351,21 @@ fn audio_ports(s: &Dictionary) -> (u16, u16) {
     )
 }
 
-fn audio_stream(id: u64, control_port: u16, shk: Option<&[u8; 32]>, stream_connections: bool) -> Dictionary {
+fn audio_stream(
+    id: u64,
+    control_port: u16,
+    shk: Option<&[u8; 32]>,
+    stream_connections: bool,
+) -> Dictionary {
     let mut s = Dictionary::new();
-    for (k, v) in [("type", 96), ("streamConnectionID", id), ("ct", 2), ("spf", 352), ("sr", 44_100), ("audioFormat", 0x40000)] {
+    for (k, v) in [
+        ("type", 96),
+        ("streamConnectionID", id),
+        ("ct", 2),
+        ("spf", 352),
+        ("sr", 44_100),
+        ("audioFormat", 0x40000),
+    ] {
         s.insert(k.into(), uint(v));
     }
     s.insert("audioMode".into(), Value::String("default".into()));
@@ -296,7 +380,10 @@ fn audio_stream(id: u64, control_port: u16, shk: Option<&[u8; 32]>, stream_conne
         s.insert("isMedia".into(), Value::Boolean(false));
         s.insert("supportsDynamicStreamID".into(), Value::Boolean(true));
         let mut rtp = Dictionary::new();
-        rtp.insert("streamConnectionKeyUseStreamEncryptionKey".into(), Value::Boolean(shk.is_some()));
+        rtp.insert(
+            "streamConnectionKeyUseStreamEncryptionKey".into(),
+            Value::Boolean(shk.is_some()),
+        );
         let mut rtcp = Dictionary::new();
         rtcp.insert("streamConnectionKeyPort".into(), uint(control_port.into()));
         let mut c = Dictionary::new();
@@ -353,11 +440,20 @@ struct Learned {
 }
 
 impl Learned {
-    fn observe(&mut self, d: &Dictionary, peer: IpAddr, timing: &Arc<UdpSocket>, tasks: &mut Tasks) {
+    fn observe(
+        &mut self,
+        d: &Dictionary,
+        peer: IpAddr,
+        timing: &Arc<UdpSocket>,
+        tasks: &mut Tasks,
+    ) {
         let tp = port_at(d, "timingPort");
         if tp > 0 && !self.timing_probed {
             self.timing_probed = true;
-            tasks.0.push(timing::spawn_probes(timing.clone(), SocketAddr::new(peer, tp)));
+            tasks.0.push(timing::spawn_probes(
+                timing.clone(),
+                SocketAddr::new(peer, tp),
+            ));
         }
         if self.event_port == 0 {
             self.event_port = port_at(d, "eventPort");
@@ -366,7 +462,11 @@ impl Learned {
 }
 
 impl Session {
-    pub async fn connect(r: &Receiver, creds: &Credentials, v: VideoParams) -> Result<Session, AirPlayError> {
+    pub async fn connect(
+        r: &Receiver,
+        creds: &Credentials,
+        v: VideoParams,
+    ) -> Result<Session, AirPlayError> {
         if v.width == 0 || v.height == 0 || v.fps == 0 {
             return Err(AirPlayError::Invalid("video size and fps must be non-zero"));
         }
@@ -379,7 +479,11 @@ impl Session {
             r.features & FEATURE_FAIRPLAY != 0,
             r.features & FEATURE_STREAM_CONNECTIONS != 0
         );
-        let fp = if r.features & FEATURE_FAIRPLAY != 0 { fairplay(&mut ctl, &keys.shared).await? } else { None };
+        let fp = if r.features & FEATURE_FAIRPLAY != 0 {
+            fairplay(&mut ctl, &keys.shared).await?
+        } else {
+            None
+        };
         let peer = ctl.peer()?;
         let host = match peer.ip() {
             IpAddr::V4(a) => a.to_string(),
@@ -388,9 +492,23 @@ impl Session {
         let audio_id = u64::from_be_bytes(rand_bytes()) >> 1;
         let uri = format!("rtsp://{host}:{}/{audio_id}", peer.port());
         let [mac @ .., _] = rand_bytes::<7>();
-        let device_id = format!("02:{}", mac[1..].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"));
+        let device_id = format!(
+            "02:{}",
+            mac[1..]
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(":")
+        );
         let u: [u8; 16] = rand_bytes();
-        let session_uuid = format!("{}-{}-{}-{}-{}", hex_upper(&u[..4]), hex_upper(&u[4..6]), hex_upper(&u[6..8]), hex_upper(&u[8..10]), hex_upper(&u[10..]));
+        let session_uuid = format!(
+            "{}-{}-{}-{}-{}",
+            hex_upper(&u[..4]),
+            hex_upper(&u[4..6]),
+            hex_upper(&u[6..8]),
+            hex_upper(&u[8..10]),
+            hex_upper(&u[10..])
+        );
         let mut session = Dictionary::new();
         for (k, v) in [
             ("deviceID", device_id.as_str()),
@@ -407,15 +525,27 @@ impl Session {
         session.insert("isScreenMirroringSession".into(), Value::Boolean(true));
         let (shk, shiv) = match &fp {
             Some(f) => (f.key, f.eiv),
-            None => (keys.control_write[..16].try_into().unwrap(), keys.control_read[..16].try_into().unwrap()),
+            None => (
+                keys.control_write[..16].try_into().unwrap(),
+                keys.control_read[..16].try_into().unwrap(),
+            ),
         };
-        let plan = Plan { uri, session, core_utils, fp, shk, shiv };
+        let plan = Plan {
+            uri,
+            session,
+            core_utils,
+            fp,
+            shk,
+            shiv,
+        };
         let mut accepted = false;
         match build(&mut ctl, r, &keys, plan, v, &mut accepted).await {
             Ok(s) => Ok(s.finish(ctl)),
             Err((e, uri)) => {
                 if accepted {
-                    let _ = ctl.request("TEARDOWN", &uri, &[], None, Vec::new(), TEARDOWN_TIMEOUT).await;
+                    let _ = ctl
+                        .request("TEARDOWN", &uri, &[], None, Vec::new(), TEARDOWN_TIMEOUT)
+                        .await;
                 }
                 Err(e)
             }
@@ -429,7 +559,10 @@ impl Session {
 
     async fn write(&self, pkt: &[u8]) -> Result<(), AirPlayError> {
         self.check()?;
-        let res = tokio::time::timeout(WRITE_TIMEOUT, async { self.data.lock().await.write_all(pkt).await }).await;
+        let res = tokio::time::timeout(WRITE_TIMEOUT, async {
+            self.data.lock().await.write_all(pkt).await
+        })
+        .await;
         let err = match res {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(e)) => AirPlayError::Disconnected(format!("video data channel: {e}")),
@@ -446,7 +579,10 @@ impl Session {
             return Err(AirPlayError::Invalid("not an avcC record"));
         }
         let ts = compact(timing::boot_now() + VIDEO_LATENCY);
-        let kind = PacketKind::CodecConfig { width: self.video.width, height: self.video.height };
+        let kind = PacketKind::CodecConfig {
+            width: self.video.width,
+            height: self.video.height,
+        };
         let pkt = encode_mirror_packet(kind, ts, avcc, &mut self.cipher);
         self.write(&pkt).await
     }
@@ -455,14 +591,24 @@ impl Session {
     /// origin; it is rebased so the first frame plays `VIDEO_LATENCY` after it is sent.
     /// The receiver needs steady traffic: a heartbeat goes out every second after the first
     /// frame, so a static desktop (few captured frames) keeps the session alive.
-    pub async fn send_video(&mut self, nal_len_prefixed: &[u8], pts: Duration) -> Result<(), AirPlayError> {
+    pub async fn send_video(
+        &mut self,
+        nal_len_prefixed: &[u8],
+        pts: Duration,
+    ) -> Result<(), AirPlayError> {
         if nal_len_prefixed.len() > MAX_VIDEO_PAYLOAD {
             return Err(AirPlayError::Invalid("access unit larger than 16 MiB"));
         }
-        let keyframe = avcc_is_keyframe(nal_len_prefixed).ok_or(AirPlayError::Invalid("not AVCC length-prefixed NAL units"))?;
+        let keyframe = avcc_is_keyframe(nal_len_prefixed)
+            .ok_or(AirPlayError::Invalid("not AVCC length-prefixed NAL units"))?;
         self.check()?;
         let ts = compact(self.clock.boot_time(pts) + VIDEO_LATENCY);
-        let pkt = encode_mirror_packet(PacketKind::Video { keyframe }, ts, nal_len_prefixed, &mut self.cipher);
+        let pkt = encode_mirror_packet(
+            PacketKind::Video { keyframe },
+            ts,
+            nal_len_prefixed,
+            &mut self.cipher,
+        );
         self.write(&pkt).await?;
         self.video_started.store(true, Ordering::Release);
         Ok(())
@@ -472,10 +618,15 @@ impl Session {
     /// screen-audio stream, with a time-announce (sync) packet every second.
     pub async fn send_audio(&mut self, alac: &[u8], pts: Duration) -> Result<(), AirPlayError> {
         if alac.is_empty() || alac.len() > MAX_AUDIO_PAYLOAD {
-            return Err(AirPlayError::Invalid("ALAC frame empty or larger than one datagram"));
+            return Err(AirPlayError::Invalid(
+                "ALAC frame empty or larger than one datagram",
+            ));
         }
         self.check()?;
-        let a = self.audio.as_mut().ok_or(AirPlayError::Unsupported("screen audio on this receiver"))?;
+        let a = self
+            .audio
+            .as_mut()
+            .ok_or(AirPlayError::Unsupported("screen audio on this receiver"))?;
         let pts0 = *a.pts0.get_or_insert(pts);
         let samples = (pts.saturating_sub(pts0).as_nanos() * 44_100 + 500_000_000) / 1_000_000_000;
         let rtp = a.rtp0.wrapping_add(samples as u32);
@@ -486,14 +637,19 @@ impl Session {
         let mut body = alac.to_vec();
         let mut nonce = [0u8; 12];
         nonce[4..].copy_from_slice(&a.counter.to_le_bytes());
-        let tag = a.aead.encrypt_in_place_detached(&nonce.into(), &pkt[4..12], &mut body).expect("one datagram");
+        let tag = a
+            .aead
+            .encrypt_in_place_detached(&nonce.into(), &pkt[4..12], &mut body)
+            .expect("one datagram");
         pkt.extend_from_slice(&body);
         pkt.extend_from_slice(&tag);
         pkt.extend_from_slice(&a.counter.to_le_bytes());
         a.counter += 1;
         a.seq = a.seq.wrapping_add(1);
         let boot = a.clock.boot_time(pts);
-        if a.last_sync.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+        if a.last_sync
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
             // Time announce: RTP (rtp - latency) is the playhead at network time `boot`.
             let mut sync = [0u8; 20];
             sync[0] = if a.last_sync.is_none() { 0x90 } else { 0x80 };
@@ -505,7 +661,10 @@ impl Session {
             a.ctl.send_to(&sync, a.ctl_to).await.or_else(ignore_reset)?;
             a.last_sync = Some(Instant::now());
         }
-        a.data.send_to(&pkt, a.data_to).await.or_else(ignore_reset)?;
+        a.data
+            .send_to(&pkt, a.data_to)
+            .await
+            .or_else(ignore_reset)?;
         Ok(())
     }
 
@@ -513,17 +672,28 @@ impl Session {
     /// `/feedback` failing). A vanished receiver is detected within about 4 s.
     pub async fn closed(&self) -> AirPlayError {
         let mut rx = self.state.subscribe();
-        let got = rx.wait_for(Option::is_some).await.ok().and_then(|v| v.clone());
+        let got = rx
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|v| v.clone());
         got.unwrap_or_else(|| AirPlayError::Disconnected("session ended".into()))
     }
 
     pub async fn teardown(self) -> Result<(), AirPlayError> {
-        let Session { ctl, uri, _tasks, .. } = self;
+        let Session {
+            ctl, uri, _tasks, ..
+        } = self;
         drop(_tasks);
         let mut ctl = ctl.lock().await;
-        let r = ctl.request("TEARDOWN", &uri, &[], None, Vec::new(), TEARDOWN_TIMEOUT).await?;
+        let r = ctl
+            .request("TEARDOWN", &uri, &[], None, Vec::new(), TEARDOWN_TIMEOUT)
+            .await?;
         if r.status != 200 {
-            return Err(AirPlayError::Status { what: "TEARDOWN", status: r.status });
+            return Err(AirPlayError::Status {
+                what: "TEARDOWN",
+                status: r.status,
+            });
         }
         Ok(())
     }
@@ -541,7 +711,14 @@ struct Built {
 
 impl Built {
     fn finish(self, ctl: Control) -> Session {
-        let Built { uri, data, cipher, video, audio, mut tasks } = self;
+        let Built {
+            uri,
+            data,
+            cipher,
+            video,
+            audio,
+            mut tasks,
+        } = self;
         let (state, _) = watch::channel(None);
         let state: Failure = Arc::new(state);
         let ctl = Arc::new(Mutex::new(ctl));
@@ -570,9 +747,15 @@ impl Built {
                     continue;
                 }
                 let pkt = header(PacketKind::Heartbeat, 0, 0);
-                let res = tokio::time::timeout(WRITE_TIMEOUT, async { wr.lock().await.write_all(&pkt).await }).await;
+                let res = tokio::time::timeout(WRITE_TIMEOUT, async {
+                    wr.lock().await.write_all(&pkt).await
+                })
+                .await;
                 if !matches!(res, Ok(Ok(()))) {
-                    return fail(&st, AirPlayError::Disconnected("video heartbeat failed".into()));
+                    return fail(
+                        &st,
+                        AirPlayError::Disconnected("video heartbeat failed".into()),
+                    );
                 }
             }
         }));
@@ -581,25 +764,58 @@ impl Built {
             let mut tick = tokio::time::interval(FEEDBACK_EVERY);
             loop {
                 tick.tick().await;
-                let res = c.lock().await.request("POST", "/feedback", &[], None, Vec::new(), FEEDBACK_TIMEOUT).await;
+                let res = c
+                    .lock()
+                    .await
+                    .request("POST", "/feedback", &[], None, Vec::new(), FEEDBACK_TIMEOUT)
+                    .await;
                 if let Err(e) = res {
                     return fail(&st, e);
                 }
             }
         }));
-        Session { ctl, uri, data, cipher, video, clock: Rebase::default(), video_started, audio, state, _tasks: tasks }
+        Session {
+            ctl,
+            uri,
+            data,
+            cipher,
+            video,
+            clock: Rebase::default(),
+            video_started,
+            audio,
+            state,
+            _tasks: tasks,
+        }
     }
 }
 
-async fn setup(ctl: &mut Control, uri: &str, d: Dictionary) -> Result<lorikeet_wire::Response, AirPlayError> {
-    let body = plist_to_bytes(&Value::Dictionary(d)).map_err(|e| AirPlayError::Protocol(e.to_string()))?;
-    ctl.request("SETUP", uri, &[], Some(BPLIST), body, REQUEST_TIMEOUT).await
+async fn setup(
+    ctl: &mut Control,
+    uri: &str,
+    d: Dictionary,
+) -> Result<lorikeet_wire::Response, AirPlayError> {
+    let body =
+        plist_to_bytes(&Value::Dictionary(d)).map_err(|e| AirPlayError::Protocol(e.to_string()))?;
+    ctl.request("SETUP", uri, &[], Some(BPLIST), body, REQUEST_TIMEOUT)
+        .await
 }
 
 async fn record(ctl: &mut Control, p: &Plan) -> Result<u16, AirPlayError> {
-    let uuid = p.session.get("sessionUUID").and_then(Value::as_string).unwrap_or_default().to_string();
-    let h = [("Session", uuid.as_str()), ("Range", "npt=0-"), ("RTP-Info", "seq=0;rtptime=0")];
-    Ok(ctl.request("RECORD", &p.uri, &h, None, Vec::new(), REQUEST_TIMEOUT).await?.status)
+    let uuid = p
+        .session
+        .get("sessionUUID")
+        .and_then(Value::as_string)
+        .unwrap_or_default()
+        .to_string();
+    let h = [
+        ("Session", uuid.as_str()),
+        ("Range", "npt=0-"),
+        ("RTP-Info", "seq=0;rtptime=0"),
+    ];
+    Ok(ctl
+        .request("RECORD", &p.uri, &h, None, Vec::new(), REQUEST_TIMEOUT)
+        .await?
+        .status)
 }
 
 fn add_fairplay_root(d: &mut Dictionary, p: &Plan) {
@@ -619,7 +835,9 @@ async fn build(
     accepted: &mut bool,
 ) -> Result<Built, (AirPlayError, String)> {
     let uri = p.uri.clone();
-    build_inner(ctl, r, keys, &mut p, v, accepted).await.map_err(|e| (e, uri))
+    build_inner(ctl, r, keys, &mut p, v, accepted)
+        .await
+        .map_err(|e| (e, uri))
 }
 
 async fn build_inner(
@@ -640,37 +858,62 @@ async fn build_inner(
     let timing_sock = Arc::new(timing_sock);
     tasks.0.push(timing::spawn_responder(timing_sock.clone()));
     let timing_port = timing_sock.local_addr().map_err(io_err)?.port();
-    p.session.insert("timingPort".into(), uint(timing_port.into()));
-    let mut learned = Learned { record_pending: true, ..Learned::default() };
+    p.session
+        .insert("timingPort".into(), uint(timing_port.into()));
+    let mut learned = Learned {
+        record_pending: true,
+        ..Learned::default()
+    };
 
     let mut control = p.session.clone();
     control.insert("updateSessionRequest".into(), Value::Boolean(false));
-    control.insert("combinedGetInfoWithControlSetup".into(), Value::Boolean(true));
+    control.insert(
+        "combinedGetInfoWithControlSetup".into(),
+        Value::Boolean(true),
+    );
     add_fairplay_root(&mut control, p);
     let resp = setup(ctl, &p.uri, control).await?;
     let session_first = match resp.status {
         200 => true,
         s if order_rejected(s) => false,
-        status => return Err(AirPlayError::Status { what: "SETUP (session)", status }),
+        status => {
+            return Err(AirPlayError::Status {
+                what: "SETUP (session)",
+                status,
+            })
+        }
     };
     if session_first {
         *accepted = true;
         let d = reply_dict(&resp.body)?;
         learned.observe(&d, peer, &timing_sock, &mut tasks);
-        learned.record_pending = !d.get("skipRecord").and_then(Value::as_boolean).unwrap_or(false);
+        learned.record_pending = !d
+            .get("skipRecord")
+            .and_then(Value::as_boolean)
+            .unwrap_or(false);
         // CoreUtils receivers prepare the media session on RECORD before the stream SETUPs;
         // a 455 means "streams first".
         if p.core_utils && learned.record_pending {
             match record(ctl, p).await? {
                 200 => learned.record_pending = false,
                 455 => {}
-                status => return Err(AirPlayError::Status { what: "RECORD", status }),
+                status => {
+                    return Err(AirPlayError::Status {
+                        what: "RECORD",
+                        status,
+                    })
+                }
             }
         }
     }
 
     let audio_key: [u8; 32] = rand_bytes();
-    let audio_id = p.uri.rsplit('/').next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let audio_id = p
+        .uri
+        .rsplit('/')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
     let actl_port = actl.local_addr().map_err(io_err)?.port();
     let shk = p.core_utils.then_some(&audio_key);
     let mut layout = r.features & FEATURE_STREAM_CONNECTIONS != 0;
@@ -690,13 +933,19 @@ async fn build_inner(
         resp = setup(ctl, &p.uri, audio_req(layout, p)).await?;
     }
     if resp.status != 200 {
-        return Err(AirPlayError::Status { what: "SETUP (screen audio)", status: resp.status });
+        return Err(AirPlayError::Status {
+            what: "SETUP (screen audio)",
+            status: resp.status,
+        });
     }
     *accepted = true;
     let d = reply_dict(&resp.body)?;
     learned.observe(&d, peer, &timing_sock, &mut tasks);
     if !session_first {
-        learned.record_pending = !d.get("skipRecord").and_then(Value::as_boolean).unwrap_or(false);
+        learned.record_pending = !d
+            .get("skipRecord")
+            .and_then(Value::as_boolean)
+            .unwrap_or(false);
     }
     let (adata_port, actl_port_peer) = reply_stream(&d, 96).map(audio_ports).unwrap_or((0, 0));
     log::debug!(
@@ -704,32 +953,60 @@ async fn build_inner(
     );
 
     let video_id = u64::from_be_bytes(rand_bytes()) >> 1;
-    let video_uri = p.uri.rsplit_once('/').map(|(base, _)| format!("{base}/{video_id}")).unwrap_or_default();
-    let resp = setup(ctl, &video_uri, streams(vec![video_stream(video_id, &p.shk, &p.shiv)])).await?;
+    let video_uri = p
+        .uri
+        .rsplit_once('/')
+        .map(|(base, _)| format!("{base}/{video_id}"))
+        .unwrap_or_default();
+    let resp = setup(
+        ctl,
+        &video_uri,
+        streams(vec![video_stream(video_id, &p.shk, &p.shiv)]),
+    )
+    .await?;
     if resp.status != 200 {
-        return Err(AirPlayError::Status { what: "SETUP (video)", status: resp.status });
+        return Err(AirPlayError::Status {
+            what: "SETUP (video)",
+            status: resp.status,
+        });
     }
     let d = reply_dict(&resp.body)?;
     learned.observe(&d, peer, &timing_sock, &mut tasks);
-    let data_port = reply_stream(&d, 110).map(|s| port_at(s, "dataPort")).unwrap_or(0);
+    let data_port = reply_stream(&d, 110)
+        .map(|s| port_at(s, "dataPort"))
+        .unwrap_or(0);
     if data_port == 0 {
-        return Err(AirPlayError::Protocol("video SETUP reply has no dataPort".into()));
+        return Err(AirPlayError::Protocol(
+            "video SETUP reply has no dataPort".into(),
+        ));
     }
-    let data = tokio::time::timeout(DATA_CONNECT_TIMEOUT, TcpStream::connect(SocketAddr::new(peer, data_port)))
-        .await
-        .map_err(|_| AirPlayError::Connect("video data channel: timed out".into()))?
-        .map_err(|e| AirPlayError::Connect(format!("video data channel: {e}")))?;
+    let data = tokio::time::timeout(
+        DATA_CONNECT_TIMEOUT,
+        TcpStream::connect(SocketAddr::new(peer, data_port)),
+    )
+    .await
+    .map_err(|_| AirPlayError::Connect("video data channel: timed out".into()))?
+    .map_err(|e| AirPlayError::Connect(format!("video data channel: {e}")))?;
     let _ = data.set_nodelay(true);
-    log::debug!("video data channel connected to port {data_port}; event port {}", learned.event_port);
+    log::debug!(
+        "video data channel connected to port {data_port}; event port {}",
+        learned.event_port
+    );
 
     if learned.record_pending {
         let status = record(ctl, p).await?;
         if status != 200 {
-            return Err(AirPlayError::Status { what: "RECORD", status });
+            return Err(AirPlayError::Status {
+                what: "RECORD",
+                status,
+            });
         }
     }
     if learned.event_port > 0 {
-        tasks.0.push(spawn_events(SocketAddr::new(peer, learned.event_port), &keys.shared));
+        tasks.0.push(spawn_events(
+            SocketAddr::new(peer, learned.event_port),
+            &keys.shared,
+        ));
     }
 
     let cipher = if p.core_utils {
@@ -740,8 +1017,16 @@ async fn build_inner(
     };
     log::debug!(
         "video cipher {}; screen audio {}",
-        if p.core_utils { "ChaCha20-Poly1305 (DataStream key)" } else { "AES-128-CTR (shk)" },
-        if p.core_utils && adata_port > 0 && actl_port_peer > 0 { "on" } else { "off" }
+        if p.core_utils {
+            "ChaCha20-Poly1305 (DataStream key)"
+        } else {
+            "AES-128-CTR (shk)"
+        },
+        if p.core_utils && adata_port > 0 && actl_port_peer > 0 {
+            "on"
+        } else {
+            "off"
+        }
     );
     // ponytail: screen audio only on CoreUtils receivers (ChaCha `shk`); legacy receivers want
     // AES-CBC with the FairPlay key, add it when such a receiver is in the test matrix.
@@ -758,7 +1043,14 @@ async fn build_inner(
         clock: Rebase::default(),
         last_sync: None,
     });
-    Ok(Built { uri: p.uri.clone(), data, cipher, video: v, audio, tasks })
+    Ok(Built {
+        uri: p.uri.clone(),
+        data,
+        cipher,
+        video: v,
+        audio,
+        tasks,
+    })
 }
 
 /// The receiver's event channel: it sends RTSP requests (HAP-encrypted with the event keys);
@@ -766,11 +1058,20 @@ async fn build_inner(
 fn spawn_events(to: SocketAddr, shared: &[u8]) -> JoinHandle<()> {
     let (read_key, write_key) = event_keys(shared);
     tokio::spawn(async move {
-        let Ok(Ok(mut io)) = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(to)).await else { return };
+        let Ok(Ok(mut io)) =
+            tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(to)).await
+        else {
+            return;
+        };
         let mut hap = Some(Hap::new(&write_key, &read_key));
         let (mut raw, mut plain) = (Vec::new(), Vec::new());
-        while let Ok(req) = read_message(&mut io, &mut hap, &mut raw, &mut plain, decode_request).await {
-            if write_message(&mut io, &mut hap, &ok_reply(&req, None, &[])).await.is_err() {
+        while let Ok(req) =
+            read_message(&mut io, &mut hap, &mut raw, &mut plain, decode_request).await
+        {
+            if write_message(&mut io, &mut hap, &ok_reply(&req, None, &[]))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -804,7 +1105,9 @@ mod tests {
             PairError::Rejected(5), // MaxTries
             PairError::Rejected(7), // Busy
             PairError::BadPin,
-            PairError::Backoff { retry_after_secs: 30 },
+            PairError::Backoff {
+                retry_after_secs: 30,
+            },
             t("/pair-setup: HTTP status 500"),
             t("POST /pair-setup: no answer within 5s"),
             t("receiver disconnected: connection closed"),

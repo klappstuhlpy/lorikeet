@@ -8,7 +8,9 @@ fn vector(name: &str) -> Vec<u8> {
         .lines()
         .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
         .unwrap_or_else(|| panic!("vector {name} missing"));
-    (0..line.len() / 2).map(|i| u8::from_str_radix(&line[2 * i..2 * i + 2], 16).unwrap()).collect()
+    (0..line.len() / 2)
+        .map(|i| u8::from_str_radix(&line[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
 }
 
 #[test]
@@ -24,7 +26,10 @@ fn srp_matches_rfc5054_appendix_b() {
     )
     .unwrap();
     assert_eq!(out.a_pub, vector("rfc5054_A"));
-    assert_eq!(out.key.as_slice(), Sha1::digest(vector("rfc5054_S")).as_slice());
+    assert_eq!(
+        out.key.as_slice(),
+        Sha1::digest(vector("rfc5054_S")).as_slice()
+    );
     assert_eq!(out.m1.len(), 20);
     assert_eq!(out.m2.len(), 20);
 }

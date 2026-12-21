@@ -69,10 +69,7 @@ pub fn start_loopback() -> Result<mpsc::Receiver<PcmChunk>, AudioError> {
 
 /// # Safety
 /// COM must be initialised on the calling thread.
-unsafe fn run(
-    tx: mpsc::Sender<PcmChunk>,
-    ready: std::sync::mpsc::Sender<Result<(), AudioError>>,
-) {
+unsafe fn run(tx: mpsc::Sender<PcmChunk>, ready: std::sync::mpsc::Sender<Result<(), AudioError>>) {
     // SAFETY: caller guarantees COM init.
     match unsafe { open() } {
         Ok((client, capture, event, fmt)) => {
@@ -100,23 +97,28 @@ unsafe fn open() -> Result<(IAudioClient, IAudioCaptureClient, HANDLE, Format), 
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(dev("activate"))?;
         let pfmt = client.GetMixFormat().map_err(dev("GetMixFormat"))?;
         let fmt = parse_format(pfmt);
-        let init = fmt.as_ref().map_err(|e| AudioError::Device(e.to_string())).and_then(|_| {
-            client
-                .Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                    2_000_000, // 200 ms buffer
-                    0,
-                    pfmt,
-                    None,
-                )
-                .map_err(dev("Initialize loopback"))
-        });
+        let init = fmt
+            .as_ref()
+            .map_err(|e| AudioError::Device(e.to_string()))
+            .and_then(|_| {
+                client
+                    .Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        2_000_000, // 200 ms buffer
+                        0,
+                        pfmt,
+                        None,
+                    )
+                    .map_err(dev("Initialize loopback"))
+            });
         CoTaskMemFree(Some(pfmt as *const _));
         let fmt = fmt?;
         init?;
         let event = CreateEventW(None, false, false, None).map_err(dev("CreateEvent"))?;
-        client.SetEventHandle(event).map_err(dev("SetEventHandle"))?;
+        client
+            .SetEventHandle(event)
+            .map_err(dev("SetEventHandle"))?;
         let capture: IAudioCaptureClient = client.GetService().map_err(dev("GetService"))?;
         client.Start().map_err(dev("Start"))?;
         Ok((client, capture, event, fmt))
@@ -126,8 +128,12 @@ unsafe fn open() -> Result<(IAudioClient, IAudioCaptureClient, HANDLE, Format), 
 unsafe fn parse_format(p: *const WAVEFORMATEX) -> Result<Format, AudioError> {
     // SAFETY: p comes from GetMixFormat; packed structs are read unaligned.
     let f = unsafe { p.read_unaligned() };
-    let (tag, bits, channels, rate) =
-        (f.wFormatTag, f.wBitsPerSample, f.nChannels as usize, f.nSamplesPerSec);
+    let (tag, bits, channels, rate) = (
+        f.wFormatTag,
+        f.wBitsPerSample,
+        f.nChannels as usize,
+        f.nSamplesPerSec,
+    );
     let mut mask = 0u32;
     let tag = if tag == 0xFFFE {
         // SAFETY: WAVE_FORMAT_EXTENSIBLE guarantees the larger struct.
@@ -140,12 +146,21 @@ unsafe fn parse_format(p: *const WAVEFORMATEX) -> Result<Format, AudioError> {
     let kind = match (tag, bits) {
         (3, 32) => Sample::F32,
         (1, 16) => Sample::I16,
-        _ => return Err(AudioError::Device(format!("unsupported mix format tag {tag} bits {bits}"))),
+        _ => {
+            return Err(AudioError::Device(format!(
+                "unsupported mix format tag {tag} bits {bits}"
+            )))
+        }
     };
     if channels == 0 || rate == 0 {
         return Err(AudioError::Device("bad mix format".into()));
     }
-    Ok(Format { rate, channels, kind, mask })
+    Ok(Format {
+        rate,
+        channels,
+        kind,
+        mask,
+    })
 }
 
 /// Interleaved device frames -> stereo f32 (see `downmix_to_stereo`).
@@ -159,7 +174,9 @@ fn to_stereo(raw: *const u8, frames: usize, fmt: Format, silent: bool) -> Vec<f3
             // SAFETY: `raw` points to frames*channels valid samples from GetBuffer.
             match fmt.kind {
                 Sample::F32 => unsafe { (raw as *const f32).add(i).read_unaligned() },
-                Sample::I16 => f32::from(unsafe { (raw as *const i16).add(i).read_unaligned() }) / 32768.0,
+                Sample::I16 => {
+                    f32::from(unsafe { (raw as *const i16).add(i).read_unaligned() }) / 32768.0
+                }
             }
         })
         .collect();
@@ -190,8 +207,12 @@ unsafe fn pump(
                     Ok(_) => {}
                     Err(_) => return, // device lost / format changed
                 }
-                let (mut data, mut frames, mut flags, mut qpc) = (std::ptr::null_mut(), 0u32, 0u32, 0u64);
-                if capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc)).is_err() {
+                let (mut data, mut frames, mut flags, mut qpc) =
+                    (std::ptr::null_mut(), 0u32, 0u32, 0u64);
+                if capture
+                    .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))
+                    .is_err()
+                {
                     return;
                 }
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
@@ -209,9 +230,12 @@ unsafe fn pump(
             // qpc is in 100 ns units
             let first = *first_qpc.get_or_insert(qpc);
             let pts = Duration::from_nanos(qpc.saturating_sub(first) * 100).max(next_pts);
-            let samples: Vec<i16> =
-                stereo.iter().map(|&v| (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16).collect();
-            next_pts = pts + Duration::from_secs_f64(samples.len() as f64 / 2.0 / f64::from(SAMPLE_RATE));
+            let samples: Vec<i16> = stereo
+                .iter()
+                .map(|&v| (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+                .collect();
+            next_pts =
+                pts + Duration::from_secs_f64(samples.len() as f64 / 2.0 / f64::from(SAMPLE_RATE));
             match tx.try_send(PcmChunk { samples, pts }) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {} // consumer too slow: drop
@@ -220,4 +244,3 @@ unsafe fn pump(
         }
     }
 }
-

@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 
 use lorikeet_airplay::{AirPlayError, PairError, Receiver};
 use lorikeet_capture::{Capturer, Target};
-use lorikeet_cli::{controller_id, exit_code, fit_1080p, mirror, pick, SendError, SendOptions, Video};
+use lorikeet_cli::{
+    controller_id, exit_code, fit_1080p, mirror, pick, SendError, SendOptions, Video,
+};
 use lorikeet_encode::{Encoder, EncoderConfig};
 use lorikeet_pairing::{CredentialStore, KeyringStore};
 
@@ -31,7 +33,12 @@ impl log::Log for StderrLog {
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
-            eprintln!("[{:7.3}s {}] {}", self.start.elapsed().as_secs_f64(), r.target(), r.args());
+            eprintln!(
+                "[{:7.3}s {}] {}",
+                self.start.elapsed().as_secs_f64(),
+                r.target(),
+                r.args()
+            );
         }
     }
     fn flush(&self) {}
@@ -46,11 +53,19 @@ fn fail(msg: impl std::fmt::Display) -> ! {
 async fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let env = std::env::var("LORIKEET_LOG").unwrap_or_default();
-    let verbose = args.iter().any(|a| a == "-v" || a == "--verbose") || !matches!(env.as_str(), "" | "0");
+    let verbose =
+        args.iter().any(|a| a == "-v" || a == "--verbose") || !matches!(env.as_str(), "" | "0");
     args.retain(|a| a != "-v" && a != "--verbose");
     if verbose {
-        let level = if env.eq_ignore_ascii_case("trace") { log::LevelFilter::Trace } else { log::LevelFilter::Debug };
-        let _ = log::set_logger(Box::leak(Box::new(StderrLog { start: Instant::now(), level })));
+        let level = if env.eq_ignore_ascii_case("trace") {
+            log::LevelFilter::Trace
+        } else {
+            log::LevelFilter::Debug
+        };
+        let _ = log::set_logger(Box::leak(Box::new(StderrLog {
+            start: Instant::now(),
+            level,
+        })));
         log::set_max_level(level);
     }
     let code = match args.first().map(String::as_str) {
@@ -70,7 +85,9 @@ async fn main() {
 }
 
 async fn discover() -> Vec<Receiver> {
-    lorikeet_discovery::discover(DISCOVERY).await.unwrap_or_else(|e| fail(format!("discovery failed: {e}")))
+    lorikeet_discovery::discover(DISCOVERY)
+        .await
+        .unwrap_or_else(|e| fail(format!("discovery failed: {e}")))
 }
 
 async fn list() -> i32 {
@@ -85,9 +102,23 @@ async fn find(target: &str) -> Receiver {
     let found = discover().await;
     let r = pick(&found, target).unwrap_or_else(|| {
         let names: Vec<&str> = found.iter().map(|r| r.name.as_str()).collect();
-        fail(format!("no AirPlay receiver named or at {target:?} (found: {})", if names.is_empty() { "none".into() } else { names.join(", ") }))
+        fail(format!(
+            "no AirPlay receiver named or at {target:?} (found: {})",
+            if names.is_empty() {
+                "none".into()
+            } else {
+                names.join(", ")
+            }
+        ))
     });
-    log::debug!("{} ({}) at {:?} port {}, features {:#x}", r.name, r.id, r.addrs, r.port, r.features);
+    log::debug!(
+        "{} ({}) at {:?} port {}, features {:#x}",
+        r.name,
+        r.id,
+        r.addrs,
+        r.port,
+        r.features
+    );
     r
 }
 
@@ -126,7 +157,9 @@ async fn pair(target: &str) -> i32 {
             Err(AirPlayError::Pairing(PairError::BadPin)) if attempt < PIN_ATTEMPTS => {
                 eprintln!("Wrong PIN. The TV shows a new PIN; try again.");
             }
-            Err(AirPlayError::Pairing(PairError::BadPin)) => fail("wrong PIN (3 attempts); run `lorikeet pair` again"),
+            Err(AirPlayError::Pairing(PairError::BadPin)) => {
+                fail("wrong PIN (3 attempts); run `lorikeet pair` again")
+            }
             Err(AirPlayError::Cancelled) => fail("cancelled"),
             Err(e) => fail(format!("pairing failed: {e}")),
         }
@@ -137,7 +170,11 @@ async fn pair(target: &str) -> i32 {
 fn flag(args: &[String], name: &str, default: u32) -> u32 {
     match args.iter().position(|a| a == name) {
         None => default,
-        Some(i) => args.get(i + 1).and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or_else(|| fail(format!("{name} needs a positive number\n{USAGE}"))),
+        Some(i) => args
+            .get(i + 1)
+            .and_then(|v| v.parse().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or_else(|| fail(format!("{name} needs a positive number\n{USAGE}"))),
     }
 }
 
@@ -146,29 +183,63 @@ async fn send(target: &str, args: &[String], verbose: bool) -> i32 {
     let opts = SendOptions {
         fps: flag(args, "--fps", 30).min(60),
         bitrate_kbps: flag(args, "--bitrate", 8000),
-        verbatim_alac: std::env::var("LORIKEET_ALAC").is_ok_and(|v| v.eq_ignore_ascii_case("verbatim")),
+        verbatim_alac: std::env::var("LORIKEET_ALAC")
+            .is_ok_and(|v| v.eq_ignore_ascii_case("verbatim")),
     };
     let r = find(target).await;
     let Some(creds) = KeyringStore.load(&r.id) else {
-        fail(format!("not paired with {}; run: lorikeet pair \"{}\"", r.name, r.name))
+        fail(format!(
+            "not paired with {}; run: lorikeet pair \"{}\"",
+            r.name, r.name
+        ))
     };
-    let (capturer, mut frames) = Capturer::start(Target::Monitor(monitor), opts.fps).unwrap_or_else(|e| fail(format!("screen capture: {e}")));
+    let (capturer, mut frames) = Capturer::start(Target::Monitor(monitor), opts.fps)
+        .unwrap_or_else(|e| fail(format!("screen capture: {e}")));
     let first = match tokio::time::timeout(Duration::from_secs(5), frames.recv()).await {
         Ok(Some(f)) => f,
-        _ => fail(format!("screen capture delivered no frame{}", capturer.last_error().map(|e| format!(": {e}")).unwrap_or_default())),
+        _ => fail(format!(
+            "screen capture delivered no frame{}",
+            capturer
+                .last_error()
+                .map(|e| format!(": {e}"))
+                .unwrap_or_default()
+        )),
     };
     let (width, height) = fit_1080p(first.width, first.height);
-    let cfg = EncoderConfig { width, height, fps: opts.fps, bitrate_kbps: opts.bitrate_kbps };
-    let encoder = Encoder::with_device(cfg, capturer.device()).unwrap_or_else(|e| fail(format!("video encoder: {e}")));
-    let audio = lorikeet_audio::start_loopback().map_err(|e| eprintln!("lorikeet: no system audio ({e}); sending silence")).ok();
+    let cfg = EncoderConfig {
+        width,
+        height,
+        fps: opts.fps,
+        bitrate_kbps: opts.bitrate_kbps,
+    };
+    let encoder = Encoder::with_device(cfg, capturer.device())
+        .unwrap_or_else(|e| fail(format!("video encoder: {e}")));
+    let audio = lorikeet_audio::start_loopback()
+        .map_err(|e| eprintln!("lorikeet: no system audio ({e}); sending silence"))
+        .ok();
     if opts.verbatim_alac {
         log::debug!("LORIKEET_ALAC=verbatim: uncompressed ALAC");
     }
-    println!("Mirroring monitor {monitor} ({}x{} -> {width}x{height}) to {}. Press Ctrl-C to stop.", first.width, first.height, r.name);
+    println!(
+        "Mirroring monitor {monitor} ({}x{} -> {width}x{height}) to {}. Press Ctrl-C to stop.",
+        first.width, first.height, r.name
+    );
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    let res = mirror(&r, &creds, Video { encoder, first, frames }, audio, opts, stop).await;
+    let res = mirror(
+        &r,
+        &creds,
+        Video {
+            encoder,
+            first,
+            frames,
+        },
+        audio,
+        opts,
+        stop,
+    )
+    .await;
     drop(capturer);
     match &res {
         Ok(()) => println!("Stopped."),
@@ -178,8 +249,13 @@ async fn send(target: &str, args: &[String], verbose: bool) -> i32 {
                 eprintln!("  ({why})");
             }
         }
-        Err(SendError::AirPlay(AirPlayError::Pairing(PairError::NotPaired | PairError::Unauthenticated(_)))) => {
-            eprintln!("lorikeet: {} no longer accepts this PC's pairing; run: lorikeet pair \"{}\"", r.name, r.name)
+        Err(SendError::AirPlay(AirPlayError::Pairing(
+            PairError::NotPaired | PairError::Unauthenticated(_),
+        ))) => {
+            eprintln!(
+                "lorikeet: {} no longer accepts this PC's pairing; run: lorikeet pair \"{}\"",
+                r.name, r.name
+            )
         }
         Err(e) => eprintln!("lorikeet: {e}"),
     }

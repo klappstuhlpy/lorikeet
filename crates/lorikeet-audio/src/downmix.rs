@@ -7,13 +7,13 @@ const DEFAULT_ORDER: [u32; 8] = [0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x200, 0x400];
 /// (left gain, right gain) for one speaker position bit.
 fn gains(bit: u32) -> (f32, f32) {
     match bit {
-        0x1 => (1.0, 0.0),             // FL
-        0x2 => (0.0, 1.0),             // FR
-        0x4 => (C, C),                 // FC
-        0x8 => (0.0, 0.0),             // LFE dropped (stereo sinks have no sub; avoids boom/clipping)
+        0x1 => (1.0, 0.0),               // FL
+        0x2 => (0.0, 1.0),               // FR
+        0x4 => (C, C),                   // FC
+        0x8 => (0.0, 0.0), // LFE dropped (stereo sinks have no sub; avoids boom/clipping)
         0x10 | 0x200 | 0x40 => (C, 0.0), // BL, SL, FLC
         0x20 | 0x400 | 0x80 => (0.0, C), // BR, SR, FRC
-        0x100 => (0.5, 0.5),           // BC
+        0x100 => (0.5, 0.5), // BC
         _ => (0.0, 0.0),
     }
 }
@@ -32,11 +32,16 @@ pub fn downmix_to_stereo(frames: &[f32], channels: usize, mask: u32) -> Vec<f32>
         _ => {}
     }
     let positions: Vec<u32> = if mask != 0 {
-        (0..32).map(|b| 1u32 << b).filter(|b| mask & b != 0).collect()
+        (0..32)
+            .map(|b| 1u32 << b)
+            .filter(|b| mask & b != 0)
+            .collect()
     } else {
         DEFAULT_ORDER.to_vec()
     };
-    let g: Vec<(f32, f32)> = (0..channels).map(|i| positions.get(i).map_or((0.0, 0.0), |&b| gains(b))).collect();
+    let g: Vec<(f32, f32)> = (0..channels)
+        .map(|i| positions.get(i).map_or((0.0, 0.0), |&b| gains(b)))
+        .collect();
     let (sl, sr) = g.iter().fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.1));
     let scale = 1.0 / sl.max(sr).max(1.0);
     let mut out = Vec::with_capacity(frames.len() / channels * 2);
@@ -60,12 +65,18 @@ mod tests {
     fn centre_only_5_1() {
         let out = downmix_to_stereo(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 6, 0x3F);
         let want = C / (1.0 + 2.0 * C);
-        assert!((out[0] - want).abs() < 1e-6 && (out[1] - want).abs() < 1e-6, "{out:?}");
+        assert!(
+            (out[0] - want).abs() < 1e-6 && (out[1] - want).abs() < 1e-6,
+            "{out:?}"
+        );
     }
 
     #[test]
     fn mono_and_stereo() {
-        assert_eq!(downmix_to_stereo(&[0.5, -0.5], 1, 0), [0.5, 0.5, -0.5, -0.5]);
+        assert_eq!(
+            downmix_to_stereo(&[0.5, -0.5], 1, 0),
+            [0.5, 0.5, -0.5, -0.5]
+        );
         assert_eq!(downmix_to_stereo(&[0.1, 0.2], 2, 0), [0.1, 0.2]);
     }
 
