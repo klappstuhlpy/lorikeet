@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use lorikeet_capture::{Capturer, Frame, Target};
+use lorikeet_capture::{monitor_list, window_list, Capturer, Frame, Target};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GetDC, ReleaseDC};
@@ -251,4 +251,37 @@ async fn window_closed_ends_stream() {
 #[ignore = "needs an interactive desktop session"]
 fn bad_monitor_index_is_an_error() {
     assert!(Capturer::start(Target::Monitor(999), 30).is_err());
+}
+
+#[test]
+#[ignore = "needs an interactive desktop session"]
+fn lists_monitors_and_windows() {
+    let m = monitor_list();
+    println!("{m:?}");
+    assert!(m[0].primary && m.iter().filter(|m| m.primary).count() == 1);
+    assert!(m.iter().all(|m| m.width > 0 && m.height > 0));
+    let flicker = Flicker::new(0, 0, 100, 100);
+    let w = window_list();
+    println!("{} windows", w.len());
+    assert!(w.iter().all(|w| !w.title.trim().is_empty()));
+    assert!(
+        w.iter().all(|w| w.hwnd != flicker.hwnd),
+        "own tool window is hidden"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs an interactive desktop session"]
+async fn second_capture_shares_the_first_ones_device() {
+    let flicker = Flicker::new(0, 0, 200, 200);
+    let (a, mut ra) = Capturer::start(Target::Monitor(0), 30).unwrap();
+    let dev = a.device().clone();
+    let (b, mut rb) =
+        Capturer::start_on(Target::Window(flicker.hwnd), 30, false, Some(&dev)).unwrap();
+    b.set_cursor(true);
+    assert_eq!(b.device(), &dev);
+    let half = Duration::from_millis(500);
+    assert!(!collect(&mut ra, half).await.is_empty());
+    drop(a);
+    assert!(!collect(&mut rb, half).await.is_empty());
 }

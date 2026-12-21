@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use windows::core::{factory, AgileReference, IInspectable, Interface, BOOL};
+use windows::core::{factory, AgileReference, IInspectable, Interface, BOOL, PCWSTR, PWSTR};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -28,20 +28,30 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, DEVMODEW, ENUM_CURRENT_SETTINGS,
+    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::{IsWindow, MONITORINFOF_PRIMARY};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetShellWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+};
 
 /// What to capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +72,46 @@ pub struct Frame {
     pub height: u32,
     /// Capture `SystemRelativeTime` (QPC-based, monotonic).
     pub pts: Duration,
+}
+
+impl Frame {
+    /// A black picture on `device`, stamped with the current time on the capture clock.
+    pub fn black(device: &ID3D11Device, width: u32, height: u32) -> Result<Frame, CaptureError> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            ..Default::default()
+        };
+        let px = vec![0u8; width as usize * height as usize * 4];
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: px.as_ptr().cast(),
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut tex = None;
+        let (mut now, mut freq) = (0i64, 0i64);
+        // SAFETY: `px` covers the whole texture and outlives the call; out-pointers are locals.
+        unsafe {
+            device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
+            QueryPerformanceCounter(&mut now)?;
+            QueryPerformanceFrequency(&mut freq)?;
+        }
+        Ok(Frame {
+            texture: tex.expect("CreateTexture2D returned no texture"),
+            width,
+            height,
+            pts: Duration::from_nanos((now as u128 * 1_000_000_000 / freq.max(1) as u128) as u64),
+        })
+    }
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -146,6 +196,155 @@ pub fn monitor_count() -> usize {
     monitors().len()
 }
 
+/// A monitor as listed by [`monitor_list`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorInfo {
+    /// Index for [`Target::Monitor`].
+    pub index: usize,
+    /// Physical pixels (current mode, independent of DPI scaling).
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
+/// All monitors in [`Target::Monitor`] order.
+pub fn monitor_list() -> Vec<MonitorInfo> {
+    monitors()
+        .into_iter()
+        .enumerate()
+        .map(|(index, m)| {
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            let mut mode = DEVMODEW {
+                dmSize: size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            // SAFETY: both structs carry their size; the device name is NUL-terminated by Windows.
+            unsafe {
+                let _ = GetMonitorInfoW(m, &mut info.monitorInfo);
+                let _ = EnumDisplaySettingsW(
+                    PCWSTR(info.szDevice.as_ptr()),
+                    ENUM_CURRENT_SETTINGS,
+                    &mut mode,
+                );
+            }
+            MonitorInfo {
+                index,
+                width: mode.dmPelsWidth,
+                height: mode.dmPelsHeight,
+                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            }
+        })
+        .collect()
+}
+
+/// An application window as listed by [`window_list`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowInfo {
+    /// Handle for [`Target::Window`].
+    pub hwnd: isize,
+    pub title: String,
+    /// File name of the owning program without `.exe`; empty when not accessible.
+    pub exe: String,
+    /// A minimised window delivers no frames until it is restored.
+    pub minimized: bool,
+}
+
+/// What decides whether a top-level window is offered for sharing.
+#[derive(Debug, Clone, Default)]
+struct WindowTraits {
+    title: String,
+    visible: bool,
+    /// `WS_EX_TOOLWINDOW`: palettes, tooltips, tray popups.
+    tool: bool,
+    /// Hidden by the window manager: suspended store apps, other virtual desktops.
+    cloaked: bool,
+    /// The desktop itself.
+    shell: bool,
+    /// Belongs to this process.
+    own: bool,
+}
+
+impl WindowTraits {
+    fn listable(&self) -> bool {
+        self.visible
+            && !self.tool
+            && !self.cloaked
+            && !self.shell
+            && !self.own
+            && !self.title.trim().is_empty()
+    }
+}
+
+/// Top-level application windows, front to back, without this process's own, tool windows,
+/// hidden or untitled ones.
+pub fn window_list() -> Vec<WindowInfo> {
+    unsafe extern "system" fn cb(h: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the `&mut Vec` passed below, alive for the whole enumeration.
+        unsafe { &mut *(data.0 as *mut Vec<HWND>) }.push(h);
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: callback only touches `all` through the LPARAM during this call.
+    let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut all as *mut _ as isize)) };
+    all.into_iter().filter_map(window_info).collect()
+}
+
+fn window_info(h: HWND) -> Option<WindowInfo> {
+    let mut title = [0u16; 512];
+    let mut pid = 0u32;
+    let mut cloaked = 0u32;
+    // SAFETY: a stale HWND only makes these calls fail; out-pointers are valid locals.
+    let (traits, minimized) = unsafe {
+        let n = GetWindowTextW(h, &mut title).max(0) as usize;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let _ = DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        let t = WindowTraits {
+            title: String::from_utf16_lossy(&title[..n]),
+            visible: IsWindowVisible(h).as_bool(),
+            tool: GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0,
+            cloaked: cloaked != 0,
+            shell: h == GetShellWindow(),
+            own: pid == std::process::id(),
+        };
+        (t, IsIconic(h).as_bool())
+    };
+    traits.listable().then(|| WindowInfo {
+        hwnd: h.0 as isize,
+        title: traits.title,
+        exe: exe_name(pid),
+        minimized,
+    })
+}
+
+fn exe_name(pid: u32) -> String {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: the handle is closed below; `len` holds the buffer size.
+    let ok = unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return String::new();
+        };
+        let r =
+            QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(p);
+        r.is_ok()
+    };
+    if !ok {
+        return String::new();
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    std::path::Path::new(&path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Raw handle of the capture item, for liveness polling (stored as integers to stay `Send`).
 #[derive(Clone, Copy)]
 enum Alive {
@@ -212,28 +411,41 @@ pub struct Capturer {
 impl Capturer {
     /// Starts capturing `t`, delivering at most `fps` frames per second (0 is treated as 1).
     pub fn start(t: Target, fps: u32) -> Result<(Capturer, mpsc::Receiver<Frame>), CaptureError> {
+        Self::start_on(t, fps, true, None)
+    }
+
+    /// [`Capturer::start`] with the mouse pointer shown or hidden, on an existing `device`
+    /// (so an encoder already running there can take the frames) or a new one.
+    pub fn start_on(
+        t: Target,
+        fps: u32,
+        cursor: bool,
+        device: Option<&ID3D11Device>,
+    ) -> Result<(Capturer, mpsc::Receiver<Frame>), CaptureError> {
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             return Err(CaptureError::Unsupported);
         }
 
-        let mut device = None;
-        let mut context = None;
-        // SAFETY: out-pointers are valid locals.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                Default::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?
-        };
+        let mut device = device.cloned();
+        if device.is_none() {
+            // SAFETY: out-pointer is a valid local.
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    Default::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    None,
+                )?
+            };
+        }
         let device = device.expect("D3D11CreateDevice returned no device");
-        let context = context.expect("D3D11CreateDevice returned no context");
+        // SAFETY: plain COM call on a valid interface.
+        let context = unsafe { device.GetImmediateContext()? };
         // The immediate context is used from the WGC callback thread and by the encoder.
         // SAFETY: plain COM call on a valid interface.
         let _was_protected = unsafe {
@@ -267,7 +479,7 @@ impl Capturer {
         let pool =
             Direct3D11CaptureFramePool::CreateFreeThreaded(&rt_device, FORMAT, POOL_BUFFERS, size)?;
         let session = pool.CreateCaptureSession(&item)?;
-        let _ = session.SetIsCursorCaptureEnabled(true);
+        let _ = session.SetIsCursorCaptureEnabled(cursor);
         let _ = session.SetIsBorderRequired(false); // not available / not permitted on older Windows
         let interval = Duration::from_secs(1) / fps.max(1);
         let _ = session.SetMinUpdateInterval(TimeSpan {
@@ -361,6 +573,11 @@ impl Capturer {
     /// The device's immediate context (multithread-protected).
     pub fn context(&self) -> &ID3D11DeviceContext {
         &self.context
+    }
+
+    /// Shows or hides the mouse pointer in the captured picture, effective immediately.
+    pub fn set_cursor(&self, on: bool) {
+        let _ = self.session.SetIsCursorCaptureEnabled(on);
     }
 
     /// Ends the capture; the frame channel closes.
@@ -560,6 +777,29 @@ mod tests {
         assert!(l.admit(ms(0.0)));
         assert!(!l.admit(ms(500.0)));
         assert!(l.admit(ms(1000.0)));
+    }
+
+    #[test]
+    fn only_real_application_windows_are_listed() {
+        let app = WindowTraits {
+            title: "Notes".into(),
+            visible: true,
+            ..Default::default()
+        };
+        assert!(app.listable());
+        let hide: [fn(&mut WindowTraits); 6] = [
+            |w| w.title = "  ".into(),
+            |w| w.visible = false,
+            |w| w.tool = true,
+            |w| w.cloaked = true,
+            |w| w.shell = true,
+            |w| w.own = true,
+        ];
+        for (i, f) in hide.iter().enumerate() {
+            let mut w = app.clone();
+            f(&mut w);
+            assert!(!w.listable(), "case {i}");
+        }
     }
 
     #[test]
