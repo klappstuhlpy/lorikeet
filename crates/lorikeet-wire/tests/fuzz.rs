@@ -114,3 +114,46 @@ fn tlv8_seed_mutations() {
         let _ = tlv8_decode(&v);
     }
 }
+
+/// Hand-built bplist: 1-byte refs, 2-byte offsets. Each object is raw bytes; top = last unless given.
+fn bplist(objs: &[Vec<u8>], top: u64) -> Vec<u8> {
+    let mut b = b"bplist00".to_vec();
+    let mut offs = vec![];
+    for o in objs { offs.push(b.len() as u16); b.extend(o); }
+    let tab = b.len() as u64;
+    for o in offs { b.extend(o.to_be_bytes()); }
+    b.extend([0u8; 6]);
+    b.extend([2, 1]);
+    b.extend((objs.len() as u64).to_be_bytes());
+    b.extend(top.to_be_bytes());
+    b.extend(tab.to_be_bytes());
+    b
+}
+
+#[test]
+fn plist_shared_pair_expansion_rejected_fast() {
+    let mut objs = vec![vec![0xA0]];
+    for i in 1..=20u8 { objs.push(vec![0xA2, i - 1, i - 1]); }
+    let b = bplist(&objs, 20);
+    assert!(b.len() < 1024);
+    let t = std::time::Instant::now();
+    assert!(plist_from_bytes(&b).is_err());
+    assert!(t.elapsed().as_millis() < 1000);
+    // 40 levels as well
+    let mut objs = vec![vec![0xA0]];
+    for i in 1..=40u8 { objs.push(vec![0xA2, i - 1, i - 1]); }
+    assert!(plist_from_bytes(&bplist(&objs, 40)).is_err());
+}
+
+#[test]
+fn plist_small_sharing_ok_cycle_and_range_rejected() {
+    // top array of 2 refs to the same empty array: 3 expanded nodes, accepted
+    assert!(plist_from_bytes(&bplist(&[vec![0xA0], vec![0xA2, 0, 0]], 1)).is_ok());
+    // self-reference
+    assert!(plist_from_bytes(&bplist(&[vec![0xA1, 0]], 0)).is_err());
+    // two-object cycle
+    assert!(plist_from_bytes(&bplist(&[vec![0xA1, 1], vec![0xA1, 0]], 0)).is_err());
+    // ref out of range, top out of range
+    assert!(plist_from_bytes(&bplist(&[vec![0xA1, 9]], 0)).is_err());
+    assert!(plist_from_bytes(&bplist(&[vec![0xA0]], 5)).is_err());
+}
