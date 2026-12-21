@@ -13,19 +13,24 @@ use lorikeet_audio::{PcmChunk, ALAC_FRAME_SAMPLES, SAMPLE_RATE};
 use lorikeet_capture::Frame;
 use lorikeet_encode::{EncodeError, Encoded, Encoder};
 use rand::RngCore;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 /// An idle desktop yields no capture frames; re-encode the last one at least this often.
 const IDLE_REFRESH: Duration = Duration::from_secs(1);
-const KEYFRAME_EVERY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(10);
-/// Loopback delivers nothing while the PC is silent; fill with silence once this far behind.
-const AUDIO_SLACK_FRAMES: u64 = SAMPLE_RATE as u64 / 10;
+/// How far the audio may be off the wall clock (40 ms). Behind: loopback delivers nothing while
+/// the PC is silent, so fill with silence. Ahead: it would play that much later until the
+/// session ends, so drop some. Loopback periods and [`TICK`] are 10 ms each.
+const AUDIO_SLACK_FRAMES: u64 = SAMPLE_RATE as u64 * 40 / 1000;
 /// Drop buffered audio beyond this (stereo frames) instead of drifting ever later.
 const AUDIO_MAX_BUFFER: usize = SAMPLE_RATE as usize / 2;
 const MIN_BITRATE_KBPS: u32 = 1000;
-/// A video write slower than this means the socket buffer is full: lower the bitrate.
-const BACKLOG_WRITE: Duration = Duration::from_millis(100);
+/// A video write slower than this means the network is behind: lower the bitrate. Half the
+/// default playout latency, so before frames arrive too late to be shown.
+const BACKLOG_WRITE: Duration = Duration::from_millis(50);
+/// How often `-v` logs [`LatencyLog`].
+const LATENCY_LOG_EVERY: Duration = Duration::from_secs(5);
 const BITRATE_RECOVER_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
@@ -169,6 +174,47 @@ pub struct Live {
     pub sources: mpsc::Receiver<NewSource>,
 }
 
+/// The newest frame of a capture. A task keeps emptying the capture channel, so frames that
+/// arrive while the session connects or a write is stuck replace each other instead of queueing
+/// (or, once the channel is full, getting lost in favour of older ones).
+struct Latest {
+    rx: watch::Receiver<(u64, Option<Frame>)>,
+    seen: u64,
+    task: JoinHandle<()>,
+}
+
+impl Latest {
+    fn new(mut frames: mpsc::Receiver<Frame>) -> Self {
+        let (tx, rx) = watch::channel((0, None));
+        let task = tokio::spawn(async move {
+            while let Some(f) = frames.recv().await {
+                tx.send_modify(|v| *v = (v.0 + 1, Some(f)));
+            }
+        });
+        Latest { rx, seen: 0, task }
+    }
+
+    /// The newest frame not returned yet and how many older ones it replaced; waits for one.
+    /// `None` once the capture has ended. Cancel safe.
+    async fn next(&mut self) -> Option<(Frame, u64)> {
+        self.rx.changed().await.ok()?;
+        let (n, f) = self.rx.borrow_and_update().clone();
+        let replaced = n - self.seen - 1;
+        self.seen = n;
+        Some((f?, replaced))
+    }
+
+    fn waiting(&self) -> bool {
+        self.rx.has_changed().unwrap_or(false)
+    }
+}
+
+impl Drop for Latest {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 /// Connects to `r` and mirrors until `stop` resolves (TEARDOWN, `Ok`) or the receiver goes
 /// away (`Err(Disconnected)`, noticed within 5 s). `audio` is the system-audio loopback;
 /// silence is sent while it delivers nothing (or when it is `None`).
@@ -202,9 +248,10 @@ pub async fn mirror_notify(
 ) -> Result<(), SendError> {
     let Video {
         encoder,
-        first,
-        mut frames,
+        mut first,
+        frames,
     } = video;
+    let mut frames = Latest::new(frames);
     let (width, height) = encoder.encode_size();
     log::debug!(
         "encoder {} ({}), {width}x{height} at {} kbit/s",
@@ -248,6 +295,16 @@ pub async fn mirror_notify(
         enabled: true,
         ..AudioPump::default()
     };
+    // Connecting took a while: start with the current picture and sound, not with what was
+    // captured before.
+    if frames.waiting() {
+        if let Some((f, _)) = frames.next().await {
+            first = f;
+        }
+    }
+    if let Some(rx) = &mut audio {
+        while rx.try_recv().is_ok() {}
+    }
     v.frame(&mut session, first).await?;
     // The newest frame not shown yet: captured during a pause, or a new source's first.
     let mut held: Option<Frame> = None;
@@ -259,15 +316,17 @@ pub async fn mirror_notify(
             () = &mut stop => break,
             why = session.closed() => return Err(SendError::Disconnected(why.to_string())),
             Some(n) = live.sources.recv() => {
-                frames = n.frames;
+                frames = Latest::new(n.frames);
                 held = Some(n.first);
                 let _ = n.taken.send(());
             }
-            f = frames.recv() => match f {
-                Some(f) if live.controls.paused() => held = Some(f),
-                Some(f) => {
+            f = frames.next() => match f {
+                Some((f, _)) if live.controls.paused() => held = Some(f),
+                Some((f, replaced)) => {
                     held = None;
                     v.frame(&mut session, f).await?;
+                    v.log.replaced += replaced;
+                    v.log.waiting += u64::from(frames.waiting());
                 }
                 None => {
                     // Not the receiver's fault: say goodbye so the TV leaves the frozen picture.
@@ -311,9 +370,89 @@ fn lost(e: AirPlayError) -> SendError {
     }
 }
 
+/// Where the time goes between the screen and the socket, logged with `-v`.
+struct LatencyLog {
+    since: Instant,
+    /// On screen -> picked up by the pipeline.
+    capture: Vec<Duration>,
+    encode: Vec<Duration>,
+    send: Vec<Duration>,
+    /// On screen -> handed to the network.
+    total: Vec<Duration>,
+    /// Frames sent after they were due on the TV.
+    late: u64,
+    /// Frames skipped because a newer one was there.
+    replaced: u64,
+    /// Times a newer frame was already waiting when one was done.
+    waiting: u64,
+    bytes: usize,
+    biggest: usize,
+}
+
+impl LatencyLog {
+    fn new() -> Self {
+        LatencyLog {
+            since: Instant::now(),
+            capture: Vec::new(),
+            encode: Vec::new(),
+            send: Vec::new(),
+            total: Vec::new(),
+            late: 0,
+            replaced: 0,
+            waiting: 0,
+            bytes: 0,
+            biggest: 0,
+        }
+    }
+
+    /// Logs and starts over once the window is full.
+    fn report(&mut self, budget: Duration) {
+        let window = self.since.elapsed();
+        if window < LATENCY_LOG_EVERY {
+            return;
+        }
+        log::debug!(
+            "latency p50/p95 ms: capture {}, encode {}, send {}, total {} (budget {}); \
+             {} frames, {} late, {} replaced, {} waiting; {} kbit/s, biggest frame {} KB",
+            p50_p95(&mut self.capture),
+            p50_p95(&mut self.encode),
+            p50_p95(&mut self.send),
+            p50_p95(&mut self.total),
+            budget.as_millis(),
+            self.send.len(),
+            self.late,
+            self.replaced,
+            self.waiting,
+            self.bytes as u128 * 8 / window.as_millis().max(1),
+            self.biggest / 1024
+        );
+        *self = LatencyLog::new();
+    }
+}
+
+fn p50_p95(v: &mut [Duration]) -> String {
+    if v.is_empty() {
+        return "-".into();
+    }
+    v.sort_unstable();
+    let ms = |p: usize| v[(v.len() * p).div_ceil(100) - 1].as_secs_f64() * 1000.0;
+    format!("{:.1}/{:.1}", ms(50), ms(95))
+}
+
+/// The capture time to announce for a frame picked up at `now`, `age` after its capture. An old
+/// frame (idle desktop, resume, new source) is still the current picture: it keeps at least
+/// half of `latency` to reach the receiver in time.
+fn stamp(now: Instant, age: Duration, latency: Duration) -> Instant {
+    now.checked_sub(age.min(latency / 2)).unwrap_or(now)
+}
+
 struct VideoState {
     enc: Arc<Mutex<Encoder>>,
-    last: Option<(Frame, Instant)>,
+    last: Option<Frame>,
+    /// Capture time of the first encoded frame; the encoder's pts count from here.
+    epoch: Option<Instant>,
+    key_every: Duration,
+    log: LatencyLog,
     last_encode: Instant,
     last_key: Option<Instant>,
     avcc_sent: Vec<u8>,
@@ -330,6 +469,9 @@ impl VideoState {
         VideoState {
             enc: Arc::new(Mutex::new(enc)),
             last: None,
+            epoch: None,
+            key_every: lorikeet_encode::gop(),
+            log: LatencyLog::new(),
             last_encode: now,
             last_key: None,
             avcc_sent: Vec::new(),
@@ -345,8 +487,16 @@ impl VideoState {
     }
 
     async fn frame(&mut self, s: &mut Session, f: Frame) -> Result<(), SendError> {
-        self.last = Some((f.clone(), Instant::now()));
-        self.encode(s, f).await
+        self.last = Some(f.clone());
+        let (now, age) = (Instant::now(), f.age());
+        let captured = stamp(now, age, s.video_latency());
+        self.encode(s, f, captured).await?;
+        let total = age + now.elapsed();
+        self.log.capture.push(age);
+        self.log.total.push(total);
+        self.log.late += u64::from(total > s.video_latency());
+        self.log.report(s.video_latency());
+        Ok(())
     }
 
     /// Capture only delivers changed frames; keep the receiver fed with a re-encode of the
@@ -355,21 +505,26 @@ impl VideoState {
         if self.last_encode.elapsed() < IDLE_REFRESH {
             return Ok(());
         }
-        let Some((f, at)) = &self.last else {
+        let Some(f) = self.last.clone() else {
             return Ok(());
         };
-        let f = Frame {
-            pts: f.pts + at.elapsed(),
-            ..f.clone()
-        };
-        self.encode(s, f).await
+        self.encode(s, f, Instant::now()).await?;
+        self.log.report(s.video_latency());
+        Ok(())
     }
 
-    async fn encode(&mut self, s: &mut Session, f: Frame) -> Result<(), SendError> {
+    async fn encode(
+        &mut self,
+        s: &mut Session,
+        mut f: Frame,
+        captured: Instant,
+    ) -> Result<(), SendError> {
         self.last_encode = Instant::now();
-        if self.last_key.is_none_or(|t| t.elapsed() >= KEYFRAME_EVERY) {
+        if self.last_key.is_none_or(|t| t.elapsed() >= self.key_every) {
             self.enc().request_keyframe();
         }
+        let epoch = *self.epoch.get_or_insert(captured);
+        f.pts = captured.saturating_duration_since(epoch);
         let enc = self.enc.clone();
         // The hardware MFT can wait up to ~40 ms for output; keep that off the async workers.
         let out = tokio::task::spawn_blocking(move || {
@@ -383,8 +538,9 @@ impl VideoState {
                 "encoder task cancelled"
             }))
         })?;
+        self.log.encode.push(self.last_encode.elapsed());
         match out {
-            Ok(packets) => self.send(s, packets).await,
+            Ok(packets) => self.send(s, packets, epoch).await,
             Err(EncodeError::Timeout) => {
                 log::debug!("encoder busy, frame skipped");
                 Ok(())
@@ -393,14 +549,20 @@ impl VideoState {
         }
     }
 
-    async fn send(&mut self, s: &mut Session, packets: Vec<Encoded>) -> Result<(), SendError> {
+    async fn send(
+        &mut self,
+        s: &mut Session,
+        packets: Vec<Encoded>,
+        epoch: Instant,
+    ) -> Result<(), SendError> {
         for p in packets {
+            let captured = epoch + p.pts;
             if p.is_keyframe {
                 self.last_key = Some(Instant::now());
                 let avcc = self.enc().avcc_config();
                 if !avcc.is_empty() && avcc != self.avcc_sent {
                     log::debug!("sending codec config ({} bytes)", avcc.len());
-                    s.send_codec_config(&avcc).await.map_err(lost)?;
+                    s.send_codec_config(&avcc, captured).await.map_err(lost)?;
                     self.avcc_sent = avcc;
                 }
             }
@@ -408,7 +570,11 @@ impl VideoState {
                 continue; // nothing decodable before the first SPS/PPS
             }
             let t = Instant::now();
-            s.send_video(&p.nals_avcc, p.pts).await.map_err(lost)?;
+            s.send_video(&p.nals_avcc, captured).await.map_err(lost)?;
+            let took = t.elapsed();
+            self.log.send.push(took);
+            self.log.bytes += p.nals_avcc.len();
+            self.log.biggest = self.log.biggest.max(p.nals_avcc.len());
             self.sent += 1;
             if self.sent == 1 {
                 log::debug!(
@@ -417,7 +583,7 @@ impl VideoState {
                     p.is_keyframe
                 );
             }
-            self.adapt_bitrate(t.elapsed());
+            self.adapt_bitrate(took);
         }
         Ok(())
     }
@@ -446,12 +612,13 @@ impl VideoState {
 }
 
 /// Screen audio on a wall-clock timeline: loopback PCM when there is some, silence otherwise,
-/// cut into 352-frame ALAC packets with continuous timestamps.
+/// cut into 352-frame ALAC packets with continuous timestamps. The sample at position `n` counts
+/// as captured `n` sample periods after `start`.
 #[derive(Default)]
 struct AudioPump {
     pcm: VecDeque<i16>,
     start: Option<Instant>,
-    /// Stereo frames sent so far; the next packet's pts.
+    /// Stereo frames sent so far; the next packet's position.
     sent: u64,
     verbatim: bool,
     enabled: bool,
@@ -464,20 +631,27 @@ impl AudioPump {
         self.pcm.drain(..excess);
     }
 
-    /// Fills the gap to the wall clock with silence and returns how many frames it added.
-    fn fill_silence(&mut self, now: Instant) -> u64 {
+    /// Keeps the audio on the wall clock: fills a gap with silence, drops surplus. Returns the
+    /// frames added (or dropped, negative).
+    fn align(&mut self, now: Instant) -> i64 {
         let start = *self.start.get_or_insert(now);
-        let due = (now - start).as_nanos() as u64 * u64::from(SAMPLE_RATE) / 1_000_000_000;
+        let due = ((now - start).as_nanos() * u128::from(SAMPLE_RATE) / 1_000_000_000) as u64;
         let have = self.sent + self.pcm.len() as u64 / 2;
-        if due <= have + AUDIO_SLACK_FRAMES {
-            return 0;
+        if due > have + AUDIO_SLACK_FRAMES {
+            let gap = due - have;
+            self.pcm.extend(std::iter::repeat_n(0, gap as usize * 2));
+            gap as i64
+        } else if have > due + AUDIO_SLACK_FRAMES {
+            let surplus = (have - due).min(self.pcm.len() as u64 / 2);
+            self.pcm.drain(..surplus as usize * 2);
+            log::debug!("audio ahead of the clock: dropped {surplus} samples");
+            -(surplus as i64)
+        } else {
+            0
         }
-        let gap = due - have;
-        self.pcm.extend(std::iter::repeat_n(0, gap as usize * 2));
-        gap
     }
 
-    /// The next complete ALAC packet's PCM at `gain` percent, and its pts.
+    /// The next complete ALAC packet's PCM at `gain` percent, and its time after `start`.
     fn next_packet(&mut self, gain: u8) -> Option<(Vec<i16>, Duration)> {
         if self.pcm.len() < ALAC_FRAME_SAMPLES * 2 {
             return None;
@@ -497,7 +671,8 @@ impl AudioPump {
         if !self.enabled {
             return Ok(());
         }
-        self.fill_silence(Instant::now());
+        self.align(Instant::now());
+        let start = self.start.expect("set by align");
         while let Some((pcm, pts)) = self.next_packet(gain) {
             let alac = if self.verbatim {
                 lorikeet_audio::try_encode_alac_frame_verbatim(&pcm)
@@ -506,7 +681,7 @@ impl AudioPump {
             };
             let alac =
                 alac.map_err(|e| SendError::AirPlay(AirPlayError::Io(format!("ALAC: {e}"))))?;
-            match s.send_audio(&alac, pts).await {
+            match s.send_audio(&alac, start + pts).await {
                 Ok(()) => {}
                 Err(AirPlayError::Unsupported(why)) => {
                     log::debug!("no screen audio: {why}");
@@ -584,9 +759,9 @@ mod tests {
     fn audio_fills_silence_and_keeps_pts_continuous() {
         let mut a = AudioPump::default();
         let t0 = Instant::now();
-        assert_eq!(a.fill_silence(t0), 0); // starts the clock
-                                           // 200 ms with no loopback data: about 8820 frames of silence.
-        let added = a.fill_silence(t0 + Duration::from_millis(200));
+        assert_eq!(a.align(t0), 0); // starts the clock
+                                    // 200 ms with no loopback data: about 8820 frames of silence.
+        let added = a.align(t0 + Duration::from_millis(200));
         assert!((8800..=8830).contains(&added), "{added}");
         let mut pts = Vec::new();
         while let Some((pcm, p)) = a.next_packet(100) {
@@ -603,7 +778,7 @@ mod tests {
             samples: vec![7; 4410 * 2],
             pts: Duration::ZERO,
         });
-        assert_eq!(a.fill_silence(t0 + Duration::from_millis(250)), 0);
+        assert_eq!(a.align(t0 + Duration::from_millis(300)), 0);
         let (pcm, p) = a.next_packet(100).unwrap();
         assert!(pcm.contains(&7));
         let step = (p - *pts.last().unwrap())
@@ -613,6 +788,38 @@ mod tests {
             step <= 1,
             "pts continue at one packet per 352 frames (ns rounding)"
         );
+    }
+
+    #[test]
+    fn audio_ahead_of_the_clock_is_dropped_not_played_late_forever() {
+        let ms = |n: usize| PcmChunk {
+            samples: vec![7; SAMPLE_RATE as usize * n / 1000 * 2],
+            pts: Duration::ZERO,
+        };
+        let mut a = AudioPump::default();
+        let t0 = Instant::now();
+        a.align(t0);
+        a.push(ms(30)); // one late loopback period or two: fine
+        assert_eq!(a.align(t0), 0);
+        a.push(ms(300));
+        assert!(a.align(t0) < 0);
+        assert!(a.pcm.is_empty(), "back on the clock");
+    }
+
+    #[test]
+    fn old_frames_keep_half_the_latency_to_arrive() {
+        let now = Instant::now() + Duration::from_secs(100);
+        let ms = Duration::from_millis;
+        assert_eq!(stamp(now, ms(7), ms(100)), now - ms(7));
+        assert_eq!(stamp(now, ms(5000), ms(100)), now - ms(50));
+    }
+
+    #[test]
+    fn percentiles() {
+        let mut v: Vec<Duration> = (1..=100).rev().map(Duration::from_millis).collect();
+        assert_eq!(p50_p95(&mut v), "50.0/95.0");
+        assert_eq!(p50_p95(&mut [Duration::from_millis(3)]), "3.0/3.0");
+        assert_eq!(p50_p95(&mut []), "-");
     }
 
     #[test]

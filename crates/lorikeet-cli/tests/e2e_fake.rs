@@ -2,7 +2,9 @@
 //! software) H.264 encoder -> AirPlay session. Needs a D3D11 device; no real Apple TV.
 use std::time::{Duration, Instant};
 
-use lorikeet_airplay::testing::{FakeOptions, FakeReceiver};
+use lorikeet_airplay::testing::{FakeOptions, FakeReceiver, FakeStats};
+use lorikeet_airplay::{AUDIO_LATENCY_MS, VIDEO_LATENCY_MS};
+use lorikeet_audio::PcmChunk;
 use lorikeet_capture::Frame;
 use lorikeet_cli::{
     exit_code, mirror, mirror_notify, Controls, Live, NewSource, SendError, SendOptions, Video,
@@ -243,6 +245,74 @@ async fn ctrl_c_during_connect_exits_0_and_leaks_no_tasks() {
         !matches!(answer, Ok(Ok(_))),
         "timing responder still running after cancelled connect"
     );
+}
+
+/// The ~1 s delay seen on a real Apple TV: every timestamp was late by the time the session took
+/// to set up. Frames and audio are captured all through a slow connect here, as with a real
+/// desktop, and must still be due one playout latency after their capture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_connect_does_not_delay_the_stream() {
+    let slow = FakeOptions {
+        video_setup_delay: Duration::from_millis(1200),
+        ..FakeOptions::default()
+    };
+    let f = FakeReceiver::start(slow).await;
+    let encoder = match Encoder::new(EncoderConfig {
+        width: W,
+        height: H,
+        fps: 30,
+        bitrate_kbps: OPTS.bitrate_kbps,
+    }) {
+        Ok(e) => e,
+        Err(e) => return eprintln!("SKIPPED: no D3D11 H.264 encoder ({e})"),
+    };
+    let dev = encoder.device().clone();
+    let live = move || Frame::black(&dev, W, H).unwrap(); // stamped with the current time
+    let (tx, frames) = mpsc::channel(4);
+    let video = Video {
+        encoder,
+        first: live(),
+        frames,
+    };
+    let (pcm_tx, pcm) = mpsc::channel(64);
+    let feeder = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        for i in 0..2000u32 {
+            tick.tick().await;
+            // Like WGC and the loopback: a full channel drops the new item.
+            let _ = pcm_tx.try_send(PcmChunk::silence(441, Duration::ZERO));
+            if i % 3 == 0 {
+                let _ = tx.try_send(live());
+            }
+        }
+    });
+    let stop = async {
+        let streamed = |s: &FakeStats| s.video_frames >= 40 && s.audio_packets >= 200;
+        assert!(f.wait_until(streamed, Duration::from_secs(15)).await);
+    };
+    let res = mirror(&f.receiver, &f.credentials, video, Some(pcm), OPTS, stop).await;
+    feeder.abort();
+    assert!(res.is_ok(), "{res:?}");
+    let st = f.stats();
+    let median = |v: &[f64]| {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let max = |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max);
+    let (video, audio) = (&st.video_leads_ms, &st.audio_leads_ms);
+    println!(
+        "lead in ms, median/max: video {:.1}/{:.1}, audio {:.1}/{:.1}",
+        median(video),
+        max(video),
+        median(audio),
+        max(audio)
+    );
+    let (v, a) = (f64::from(VIDEO_LATENCY_MS), f64::from(AUDIO_LATENCY_MS));
+    assert!(max(video) <= v + 2.0, "{video:?}");
+    assert!(median(video) > v / 2.0, "{video:?}");
+    assert!(max(audio) <= a + 60.0, "{audio:?}");
+    assert!(median(audio) > a / 2.0, "{audio:?}");
 }
 
 /// Pause freezes the picture but keeps the session fed; a new source takes over in the same

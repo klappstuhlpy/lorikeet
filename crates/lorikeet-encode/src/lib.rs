@@ -6,7 +6,7 @@
 //!   system memory. If no hardware MFT can be configured, the Microsoft software encoder is
 //!   used (warning on stderr, once per process) with an NV12 read-back through a staging
 //!   texture.
-//! * Settings: CBR, low-latency mode, no B-frames, IDR every 2 s, Main profile (decoded by
+//! * Settings: CBR, low-latency mode, no B-frames, IDR every [`gop`], Main profile (decoded by
 //!   every Apple TV; avoids the High-profile avcC extension fields), BT.709 limited range.
 //! * Output: [`Encoded::nals_avcc`] holds the access unit as 4-byte big-endian length-prefixed
 //!   NAL units (AirPlay mirroring framing). SPS/PPS and AUDs are stripped from frames;
@@ -14,8 +14,8 @@
 //!   from `MF_MT_MPEG_SEQUENCE_HEADER` when the MFT provides one, and refreshed from every IDR;
 //!   callers should re-send it when it changes after a keyframe.
 //! * `pts`: relative to the first frame passed to [`Encoder::encode`] (capture timestamps are
-//!   absolute QPC time). A frame whose pts does not advance (a repeated frame) is stamped one
-//!   frame interval after the previous one.
+//!   absolute QPC time). A frame whose pts does not advance (a repeated frame) is stamped 1 ms
+//!   after the previous one; a whole frame interval would push every later frame back too.
 //! * Frame sizes: the encode size is the configured size rounded down to even
 //!   ([`Encoder::encode_size`]); frames of any other size are scaled to it, keeping their
 //!   aspect ratio on a black background.
@@ -71,6 +71,16 @@ pub enum EncodeError {
     Timeout,
     #[error("windows error: {0}")]
     Windows(windows::core::Error),
+}
+
+/// Time between periodic keyframes: `LORIKEET_GOP_SECS` (1 to 60), 2 s by default.
+pub fn gop() -> Duration {
+    gop_from(std::env::var("LORIKEET_GOP_SECS").ok().as_deref())
+}
+
+fn gop_from(v: Option<&str>) -> Duration {
+    let secs = v.and_then(|v| v.trim().parse::<u64>().ok());
+    Duration::from_secs(secs.map_or(2, |s| s.clamp(1, 60)))
 }
 
 impl From<windows::core::Error> for EncodeError {
@@ -367,7 +377,7 @@ impl Encoder {
         let first = *self.first_pts.get_or_insert(f.pts);
         let mut pts = f.pts.saturating_sub(first);
         if let Some(last) = self.last_pts.filter(|&l| pts <= l) {
-            pts = last + Duration::from_secs(1) / self.cfg.fps;
+            pts = last + Duration::from_millis(1);
         }
         let sample = self.input_sample(f, pts)?;
 
@@ -955,7 +965,8 @@ fn configure(
         );
         set_codec(c, &CODECAPI_AVLowLatencyMode, var_true());
         set_codec(c, &CODECAPI_AVEncMPVDefaultBPictureCount, var_u32(0));
-        set_codec(c, &CODECAPI_AVEncMPVGOPSize, var_u32(cfg.fps * 2));
+        let gop_frames = cfg.fps * gop().as_secs() as u32;
+        set_codec(c, &CODECAPI_AVEncMPVGOPSize, var_u32(gop_frames));
     }
 
     let pack = |a: u32, b: u32| ((a as u64) << 32) | b as u64;
@@ -1173,6 +1184,15 @@ mod tests {
         for c in [chroma(20), chroma(320)].concat() {
             assert!((126..=130).contains(&c), "chroma {c}");
         }
+    }
+
+    #[test]
+    fn gop_override_is_parsed_and_clamped() {
+        let secs = |v| gop_from(v).as_secs();
+        assert_eq!(secs(None), 2);
+        assert_eq!(secs(Some("10")), 10);
+        assert_eq!(secs(Some("0")), 1);
+        assert_eq!(secs(Some("x")), 2);
     }
 
     #[test]

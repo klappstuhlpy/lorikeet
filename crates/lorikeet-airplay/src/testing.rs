@@ -33,6 +33,7 @@ use crate::keys::{
     FEATURE_STREAM_CONNECTIONS,
 };
 use crate::mirror_packet::{avcc_is_keyframe, new_ctr, Ctr, HEADER_LEN};
+use crate::timing::{boot_now, NTP_EPOCH_OFFSET};
 use crate::{Credentials, Receiver};
 
 const ACCESSORY_ID: &str = "FA:KE:00:00:00:01";
@@ -75,6 +76,12 @@ pub struct FakeStats {
     /// Audio RTP packets that authenticated with the announced `shk`.
     pub audio_packets: usize,
     pub sync_packets: usize,
+    /// How far in the future each video frame / audio packet was due when it arrived, in ms,
+    /// by the sender's clock (sender and fake share a process). Negative: too late.
+    pub video_leads_ms: Vec<f64>,
+    pub audio_leads_ms: Vec<f64>,
+    /// `latencyMs` of the video SETUP.
+    pub video_latency_ms: u64,
     /// Valid answers from the sender's timing port to our timing request.
     pub timing_replies: usize,
     /// 200 answers from the sender on the event channel.
@@ -89,6 +96,13 @@ struct Keys {
     video_id: u64,
     shk: Option<[u8; 16]>,
     audio_key: Option<[u8; 32]>,
+    /// Last time announce: this RTP time plays at this NTP time.
+    audio_sync: Option<(u32, u64)>,
+}
+
+/// `ts` (32.32 seconds on the boot clock) relative to now.
+fn lead_ms(ts: u64) -> f64 {
+    ts as f64 / 4_294_967.296 - boot_now().as_secs_f64() * 1000.0
 }
 
 struct Shared {
@@ -521,7 +535,11 @@ fn setup(s: &Arc<Shared>, body: &[u8]) -> (u16, Vec<u8>) {
             one.insert("controlPort".into(), uint(p.audio_ctl));
         }
         Some((st, Some(110))) => {
-            s.stat(|x| x.log.push("SETUP video".into()));
+            let ms = st.get("latencyMs").and_then(Value::as_unsigned_integer);
+            s.stat(|x| {
+                x.log.push("SETUP video".into());
+                x.video_latency_ms = ms.unwrap_or(0);
+            });
             let mut k = s.keys.lock().unwrap();
             k.video_id = st
                 .get("streamConnectionID")
@@ -591,6 +609,7 @@ async fn serve_data(s: Arc<Shared>, mut io: TcpStream) {
             2 => s.stat(|st| st.heartbeats += 1),
             0 => {
                 let keyframe = hdr[5] == 0x10;
+                let lead = lead_ms(u64::from_le_bytes(hdr[8..16].try_into().unwrap()));
                 let (shared, id, shk) = {
                     let k = s.keys.lock().unwrap();
                     (k.shared, k.video_id, k.shk)
@@ -618,6 +637,7 @@ async fn serve_data(s: Arc<Shared>, mut io: TcpStream) {
                 let valid = plain.and_then(|p| avcc_is_keyframe(&p)) == Some(keyframe);
                 s.stat(|st| {
                     st.video_frames += 1;
+                    st.video_leads_ms.push(lead);
                     st.keyframes += usize::from(keyframe);
                     st.decrypted_frames += usize::from(valid);
                 });
@@ -654,11 +674,18 @@ async fn serve_audio(s: Arc<Shared>, sock: UdpSocket, control: bool) {
         let p = &buf[..n];
         if control {
             if n == 20 && p[1] == 0xd4 {
+                s.keys.lock().unwrap().audio_sync = Some((
+                    u32::from_be_bytes(p[4..8].try_into().unwrap()),
+                    u64::from_be_bytes(p[8..16].try_into().unwrap()),
+                ));
                 s.stat(|st| st.sync_packets += 1);
             }
             continue;
         }
-        let Some(key) = s.keys.lock().unwrap().audio_key else {
+        let (Some(key), sync) = ({
+            let k = s.keys.lock().unwrap();
+            (k.audio_key, k.audio_sync)
+        }) else {
             continue;
         };
         if n < 12 + 16 + 8 {
@@ -673,7 +700,15 @@ async fn serve_audio(s: Arc<Shared>, sock: UdpSocket, control: bool) {
             .decrypt_in_place_detached(&nonce.into(), &p[4..12], &mut ct, tag.into())
             .is_ok()
         {
-            s.stat(|st| st.audio_packets += 1);
+            let lead = sync.map(|(rtp, ntp)| {
+                let ahead = u32::from_be_bytes(p[4..8].try_into().unwrap()).wrapping_sub(rtp);
+                let ntp = ntp.wrapping_sub(NTP_EPOCH_OFFSET << 32);
+                lead_ms(ntp) + f64::from(ahead as i32) / 44.1
+            });
+            s.stat(|st| {
+                st.audio_packets += 1;
+                st.audio_leads_ms.extend(lead);
+            });
         }
     }
 }

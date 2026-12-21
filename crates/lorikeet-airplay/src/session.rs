@@ -36,7 +36,7 @@ use plist::{Dictionary, Value};
 use rand::RngCore;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use tokio::sync::{watch, Mutex};
 use tokio::task::JoinHandle;
 
@@ -51,13 +51,16 @@ use crate::keys::{
 use crate::mirror_packet::{
     avcc_is_keyframe, encode_mirror_packet, header, new_ctr, ChaChaStream, PacketKind, StreamCipher,
 };
-use crate::timing::{self, compact, ntp_at, Rebase};
+use crate::timing::{self, boot_at, compact, ntp_at};
 use crate::{AirPlayError, Receiver};
 
-/// Video timestamps run this far ahead of the sender clock (rustplay VIDEO_LATENCY).
-pub const VIDEO_LATENCY: Duration = Duration::from_millis(75);
-/// Screen-audio playout lead: 170 ms, what iOS announces (rustplay AUDIO_LATENCY_SAMPLES).
-pub const AUDIO_LATENCY_SAMPLES: u32 = 7497;
+/// Default for `LORIKEET_VIDEO_LATENCY_MS`: a frame is shown this long after it was captured.
+/// Capture, encode and network must fit in it. 100 ms is doubletake's Wi-Fi profile (75 ms on
+/// a cable, also rustplay's value).
+pub const VIDEO_LATENCY_MS: u32 = 100;
+/// Default for `LORIKEET_AUDIO_LATENCY_MS`: the screen-audio playout lead iOS announces
+/// (7497 samples; rustplay AUDIO_LATENCY_SAMPLES).
+pub const AUDIO_LATENCY_MS: u32 = 170;
 
 const BPLIST: &str = "application/x-apple-binary-plist";
 const OCTETS: &str = "application/octet-stream";
@@ -73,6 +76,37 @@ const HEARTBEAT_EVERY: Duration = Duration::from_secs(1);
 const FEEDBACK_EVERY: Duration = Duration::from_secs(2);
 const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(2);
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Small on purpose (rustplay and doubletake use the same): on a slow network frames must back
+/// up here, where stale ones can be dropped, not in a megabyte-sized kernel buffer.
+const VIDEO_SEND_BUFFER: u32 = 64 * 1024;
+
+/// A latency override in ms; anything unparsable means `default`, the rest is clamped.
+fn latency_ms(value: Option<&str>, default: u32, min: u32) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map_or(default, |ms| ms.clamp(min, 2000))
+}
+
+/// Playout leads of one session.
+#[derive(Clone, Copy)]
+struct Latency {
+    video: Duration,
+    audio_samples: u32,
+}
+
+impl Latency {
+    fn from_env() -> Self {
+        let get =
+            |k: &str, default, min| latency_ms(std::env::var(k).ok().as_deref(), default, min);
+        let video = get("LORIKEET_VIDEO_LATENCY_MS", VIDEO_LATENCY_MS, 20);
+        let audio = get("LORIKEET_AUDIO_LATENCY_MS", AUDIO_LATENCY_MS, 50);
+        log::debug!("playout latency: video {video} ms, audio {audio} ms");
+        Latency {
+            video: Duration::from_millis(video.into()),
+            audio_samples: audio * 441 / 10,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoParams {
@@ -106,8 +140,8 @@ struct Audio {
     seq: u16,
     counter: u64,
     rtp0: u32,
-    pts0: Option<Duration>,
-    clock: Rebase,
+    /// Capture time of the first packet, RTP time `rtp0`.
+    at0: Option<Instant>,
     last_sync: Option<Instant>,
 }
 
@@ -117,7 +151,8 @@ pub struct Session {
     data: Arc<Mutex<OwnedWriteHalf>>,
     cipher: StreamCipher,
     video: VideoParams,
-    clock: Rebase,
+    latency: Latency,
+    last_ts: u64,
     video_started: Arc<AtomicBool>,
     audio: Option<Audio>,
     state: Failure,
@@ -356,6 +391,7 @@ fn audio_stream(
     control_port: u16,
     shk: Option<&[u8; 32]>,
     stream_connections: bool,
+    latency_samples: u32,
 ) -> Dictionary {
     let mut s = Dictionary::new();
     for (k, v) in [
@@ -371,7 +407,7 @@ fn audio_stream(
     s.insert("audioMode".into(), Value::String("default".into()));
     s.insert("usingScreen".into(), Value::Boolean(true));
     s.insert("latencyMin".into(), uint(0));
-    s.insert("latencyMax".into(), uint(AUDIO_LATENCY_SAMPLES.into()));
+    s.insert("latencyMax".into(), uint(latency_samples.into()));
     s.insert("redundantAudio".into(), uint(2));
     if let Some(k) = shk {
         s.insert("shk".into(), Value::Data(k.to_vec()));
@@ -396,11 +432,11 @@ fn audio_stream(
     s
 }
 
-fn video_stream(id: u64, shk: &[u8; 16], shiv: &[u8; 16]) -> Dictionary {
+fn video_stream(id: u64, shk: &[u8; 16], shiv: &[u8; 16], latency: Duration) -> Dictionary {
     let mut s = Dictionary::new();
     s.insert("type".into(), uint(110));
     s.insert("streamConnectionID".into(), uint(id));
-    s.insert("latencyMs".into(), uint(VIDEO_LATENCY.as_millis() as u64));
+    s.insert("latencyMs".into(), uint(latency.as_millis() as u64));
     let names = ["SubSu", "BePxT", "AfPxT", "BefEn", "EmEnc"].map(|n| {
         let mut d = Dictionary::new();
         d.insert("name".into(), Value::String(n.into()));
@@ -573,12 +609,17 @@ impl Session {
     }
 
     /// avcC record (SPS/PPS). Send before the first frame and again whenever the encoder's
-    /// configuration changes (check after every keyframe).
-    pub async fn send_codec_config(&mut self, avcc: &[u8]) -> Result<(), AirPlayError> {
+    /// configuration changes (check after every keyframe). `captured`: as for the frame it
+    /// precedes.
+    pub async fn send_codec_config(
+        &mut self,
+        avcc: &[u8],
+        captured: Instant,
+    ) -> Result<(), AirPlayError> {
         if avcc.len() < 7 || avcc[0] != 1 || avcc.len() > 64 * 1024 {
             return Err(AirPlayError::Invalid("not an avcC record"));
         }
-        let ts = compact(timing::boot_now() + VIDEO_LATENCY);
+        let ts = self.video_ts(captured);
         let kind = PacketKind::CodecConfig {
             width: self.video.width,
             height: self.video.height,
@@ -587,14 +628,25 @@ impl Session {
         self.write(&pkt).await
     }
 
-    /// One access unit, 4-byte big-endian length-prefixed NAL units. `pts` may have any
-    /// origin; it is rebased so the first frame plays `VIDEO_LATENCY` after it is sent.
+    /// How long after its capture a frame is shown.
+    pub fn video_latency(&self) -> Duration {
+        self.latency.video
+    }
+
+    /// Presentation time of a frame on the clock the receiver syncs to; never goes back.
+    fn video_ts(&mut self, captured: Instant) -> u64 {
+        self.last_ts = compact(boot_at(captured) + self.latency.video).max(self.last_ts + 1);
+        self.last_ts
+    }
+
+    /// One access unit, 4-byte big-endian length-prefixed NAL units, shown
+    /// [`Session::video_latency`] after `captured`. Audio uses the same clock.
     /// The receiver needs steady traffic: a heartbeat goes out every second after the first
     /// frame, so a static desktop (few captured frames) keeps the session alive.
     pub async fn send_video(
         &mut self,
         nal_len_prefixed: &[u8],
-        pts: Duration,
+        captured: Instant,
     ) -> Result<(), AirPlayError> {
         if nal_len_prefixed.len() > MAX_VIDEO_PAYLOAD {
             return Err(AirPlayError::Invalid("access unit larger than 16 MiB"));
@@ -602,7 +654,7 @@ impl Session {
         let keyframe = avcc_is_keyframe(nal_len_prefixed)
             .ok_or(AirPlayError::Invalid("not AVCC length-prefixed NAL units"))?;
         self.check()?;
-        let ts = compact(self.clock.boot_time(pts) + VIDEO_LATENCY);
+        let ts = self.video_ts(captured);
         let pkt = encode_mirror_packet(
             PacketKind::Video { keyframe },
             ts,
@@ -615,20 +667,22 @@ impl Session {
     }
 
     /// One ALAC frame (352 stereo samples at 44.1 kHz), sent as ChaCha20-Poly1305 RTP to the
-    /// screen-audio stream, with a time-announce (sync) packet every second.
-    pub async fn send_audio(&mut self, alac: &[u8], pts: Duration) -> Result<(), AirPlayError> {
+    /// screen-audio stream, with a time-announce (sync) packet every second. `captured`: when
+    /// its first sample was heard on this PC.
+    pub async fn send_audio(&mut self, alac: &[u8], captured: Instant) -> Result<(), AirPlayError> {
         if alac.is_empty() || alac.len() > MAX_AUDIO_PAYLOAD {
             return Err(AirPlayError::Invalid(
                 "ALAC frame empty or larger than one datagram",
             ));
         }
         self.check()?;
+        let latency = self.latency.audio_samples;
         let a = self
             .audio
             .as_mut()
             .ok_or(AirPlayError::Unsupported("screen audio on this receiver"))?;
-        let pts0 = *a.pts0.get_or_insert(pts);
-        let samples = (pts.saturating_sub(pts0).as_nanos() * 44_100 + 500_000_000) / 1_000_000_000;
+        let since = captured.saturating_duration_since(*a.at0.get_or_insert(captured));
+        let samples = (since.as_nanos() * 44_100 + 500_000_000) / 1_000_000_000;
         let rtp = a.rtp0.wrapping_add(samples as u32);
         let mut pkt = vec![0x80, 0x60];
         pkt.extend_from_slice(&a.seq.to_be_bytes());
@@ -646,17 +700,16 @@ impl Session {
         pkt.extend_from_slice(&a.counter.to_le_bytes());
         a.counter += 1;
         a.seq = a.seq.wrapping_add(1);
-        let boot = a.clock.boot_time(pts);
         if a.last_sync
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
-            // Time announce: RTP (rtp - latency) is the playhead at network time `boot`.
+            // Time announce: RTP (rtp - latency) is the playhead at network time `captured`.
             let mut sync = [0u8; 20];
             sync[0] = if a.last_sync.is_none() { 0x90 } else { 0x80 };
             sync[1] = 0xd4;
             sync[3] = 4;
-            sync[4..8].copy_from_slice(&rtp.wrapping_sub(AUDIO_LATENCY_SAMPLES).to_be_bytes());
-            sync[8..16].copy_from_slice(&ntp_at(boot).to_be_bytes());
+            sync[4..8].copy_from_slice(&rtp.wrapping_sub(latency).to_be_bytes());
+            sync[8..16].copy_from_slice(&ntp_at(boot_at(captured)).to_be_bytes());
             sync[16..20].copy_from_slice(&rtp.to_be_bytes());
             a.ctl.send_to(&sync, a.ctl_to).await.or_else(ignore_reset)?;
             a.last_sync = Some(Instant::now());
@@ -705,6 +758,7 @@ struct Built {
     data: TcpStream,
     cipher: StreamCipher,
     video: VideoParams,
+    latency: Latency,
     audio: Option<Audio>,
     tasks: Tasks,
 }
@@ -716,6 +770,7 @@ impl Built {
             data,
             cipher,
             video,
+            latency,
             audio,
             mut tasks,
         } = self;
@@ -780,7 +835,8 @@ impl Built {
             data,
             cipher,
             video,
-            clock: Rebase::default(),
+            latency,
+            last_ts: 0,
             video_started,
             audio,
             state,
@@ -907,6 +963,7 @@ async fn build_inner(
         }
     }
 
+    let latency = Latency::from_env();
     let audio_key: [u8; 32] = rand_bytes();
     let audio_id = p
         .uri
@@ -918,7 +975,10 @@ async fn build_inner(
     let shk = p.core_utils.then_some(&audio_key);
     let mut layout = r.features & FEATURE_STREAM_CONNECTIONS != 0;
     let audio_req = |layout: bool, p: &Plan| {
-        let s = streams(vec![audio_stream(audio_id, actl_port, shk, layout)]);
+        let samples = latency.audio_samples;
+        let s = streams(vec![audio_stream(
+            audio_id, actl_port, shk, layout, samples,
+        )]);
         if session_first {
             return s;
         }
@@ -961,7 +1021,7 @@ async fn build_inner(
     let resp = setup(
         ctl,
         &video_uri,
-        streams(vec![video_stream(video_id, &p.shk, &p.shiv)]),
+        streams(vec![video_stream(video_id, &p.shk, &p.shiv, latency.video)]),
     )
     .await?;
     if resp.status != 200 {
@@ -980,9 +1040,15 @@ async fn build_inner(
             "video SETUP reply has no dataPort".into(),
         ));
     }
+    let socket = match peer {
+        IpAddr::V4(_) => TcpSocket::new_v4(),
+        IpAddr::V6(_) => TcpSocket::new_v6(),
+    }
+    .map_err(io_err)?;
+    let _ = socket.set_send_buffer_size(VIDEO_SEND_BUFFER);
     let data = tokio::time::timeout(
         DATA_CONNECT_TIMEOUT,
-        TcpStream::connect(SocketAddr::new(peer, data_port)),
+        socket.connect(SocketAddr::new(peer, data_port)),
     )
     .await
     .map_err(|_| AirPlayError::Connect("video data channel: timed out".into()))?
@@ -1039,11 +1105,11 @@ async fn build_inner(
         seq: 1,
         counter: 0,
         rtp0: u32::from_be_bytes(rand_bytes()),
-        pts0: None,
-        clock: Rebase::default(),
+        at0: None,
         last_sync: None,
     });
     Ok(Built {
+        latency,
         uri: p.uri.clone(),
         data,
         cipher,
@@ -1084,7 +1150,7 @@ mod tests {
 
     #[test]
     fn audio_ports_prefer_stream_connections() {
-        let s = audio_stream(1, 6001, Some(&[3; 32]), true);
+        let s = audio_stream(1, 6001, Some(&[3; 32]), true, 7497);
         assert_eq!(audio_ports(&s), (0, 6001));
         let mut legacy = Dictionary::new();
         legacy.insert("dataPort".into(), uint(7001));
@@ -1092,6 +1158,16 @@ mod tests {
         assert_eq!(audio_ports(&legacy), (7001, 7002));
         legacy.insert("dataPort".into(), uint(70_000)); // out of range -> 0
         assert_eq!(audio_ports(&legacy).0, 0);
+    }
+
+    #[test]
+    fn latency_overrides_are_parsed_and_clamped() {
+        assert_eq!(latency_ms(None, 100, 20), 100);
+        assert_eq!(latency_ms(Some(" 60 "), 100, 20), 60);
+        assert_eq!(latency_ms(Some("1"), 100, 20), 20);
+        assert_eq!(latency_ms(Some("99999"), 100, 20), 2000);
+        assert_eq!(latency_ms(Some("fast"), 100, 20), 100);
+        assert_eq!(AUDIO_LATENCY_MS * 441 / 10, 7497, "what iOS announces");
     }
 
     #[test]

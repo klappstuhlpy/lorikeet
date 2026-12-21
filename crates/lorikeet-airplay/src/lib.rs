@@ -30,7 +30,7 @@ pub use mirror_packet::{
     avcc_is_keyframe, encode_mirror_packet, new_ctr, ChaChaStream, Ctr, PacketKind, StreamCipher,
     HEADER_LEN,
 };
-pub use session::{pair, Session, VideoParams, AUDIO_LATENCY_SAMPLES, VIDEO_LATENCY};
+pub use session::{pair, Session, VideoParams, AUDIO_LATENCY_MS, VIDEO_LATENCY_MS};
 pub use timing::{compact, timing_reply};
 
 pub use lorikeet_discovery::Receiver;

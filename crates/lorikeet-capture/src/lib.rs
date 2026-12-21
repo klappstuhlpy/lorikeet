@@ -98,20 +98,31 @@ impl Frame {
             SysMemSlicePitch: 0,
         };
         let mut tex = None;
-        let (mut now, mut freq) = (0i64, 0i64);
-        // SAFETY: `px` covers the whole texture and outlives the call; out-pointers are locals.
-        unsafe {
-            device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
-            QueryPerformanceCounter(&mut now)?;
-            QueryPerformanceFrequency(&mut freq)?;
-        }
+        // SAFETY: `px` covers the whole texture and outlives the call; out-pointer is a local.
+        unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut tex)) }?;
         Ok(Frame {
             texture: tex.expect("CreateTexture2D returned no texture"),
             width,
             height,
-            pts: Duration::from_nanos((now as u128 * 1_000_000_000 / freq.max(1) as u128) as u64),
+            pts: capture_now(),
         })
     }
+
+    /// Time since this picture was on the screen.
+    pub fn age(&self) -> Duration {
+        capture_now().saturating_sub(self.pts)
+    }
+}
+
+/// Now, on the clock of [`Frame::pts`].
+fn capture_now() -> Duration {
+    let (mut now, mut freq) = (0i64, 0i64);
+    // SAFETY: out-pointers are locals. Neither call fails on Windows XP or later.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut now);
+        let _ = QueryPerformanceFrequency(&mut freq);
+    }
+    Duration::from_nanos((now as u128 * 1_000_000_000 / freq.max(1) as u128) as u64)
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

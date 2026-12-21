@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Sender clock, pts rebasing and the NTP-style timing responder.
+//! Sender clock and the NTP-style timing responder.
 //!
 //! Protocol behaviour follows research/rustplay crates/tx/src/clock.rs and research/doubletake
 //! mirror.go (both GPL-3.0 lineage): the receiver measures our clock by sending 32-byte timing
@@ -21,6 +21,11 @@ static ORIGIN: OnceLock<Instant> = OnceLock::new();
 /// Monotonic sender clock: time since the first call in this process.
 pub fn boot_now() -> Duration {
     ORIGIN.get_or_init(Instant::now).elapsed()
+}
+
+/// `t` on the sender clock (zero if it predates the clock).
+pub fn boot_at(t: Instant) -> Duration {
+    t.saturating_duration_since(*ORIGIN.get_or_init(Instant::now))
 }
 
 /// 32.32 fixed-point seconds.
@@ -46,18 +51,6 @@ pub fn timing_reply(req: &[u8], now: u64) -> Option<[u8; TIMING_PACKET_LEN]> {
     out[16..24].copy_from_slice(&now.to_be_bytes());
     out[24..32].copy_from_slice(&now.to_be_bytes());
     Some(out)
-}
-
-/// Maps caller pts (any origin, e.g. capture SystemRelativeTime) onto the boot clock: the
-/// first pts seen is anchored at the moment it is first used.
-#[derive(Default)]
-pub struct Rebase(Option<(Duration, Duration)>);
-
-impl Rebase {
-    pub fn boot_time(&mut self, pts: Duration) -> Duration {
-        let (pts0, boot0) = *self.0.get_or_insert_with(|| (pts, boot_now()));
-        boot0 + pts.saturating_sub(pts0)
-    }
 }
 
 /// Answers timing requests until the socket fails.
@@ -146,17 +139,6 @@ mod tests {
         req[1] = 0xd3;
         assert!(timing_reply(&req, 0).is_none());
         assert!(timing_reply(&req[..10], 0).is_none());
-    }
-
-    #[test]
-    fn rebase_anchors_first_pts() {
-        let mut r = Rebase::default();
-        let a = r.boot_time(Duration::from_secs(1000));
-        assert_eq!(
-            r.boot_time(Duration::from_millis(1_000_500)),
-            a + Duration::from_millis(500)
-        );
-        assert_eq!(r.boot_time(Duration::from_secs(1)), a); // backwards pts clamps
     }
 
     #[test]
