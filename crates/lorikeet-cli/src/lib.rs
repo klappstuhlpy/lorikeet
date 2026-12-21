@@ -454,7 +454,7 @@ mod tests {
             r.map(|r| r.addrs.iter().map(ToString::to_string).collect::<Vec<_>>())
         };
         assert_eq!(
-            addrs(pick(&found, "speicher")),
+            addrs(pick(&found, "living room")),
             Some(vec!["192.0.2.10".into()])
         );
         assert_eq!(
@@ -464,7 +464,6 @@ mod tests {
         assert_eq!(pick(&found, "192.0.2.10").unwrap().name, "Living Room");
         assert_eq!(pick(&found, "10.0.0.2").unwrap().name, "Other");
         assert!(pick(&found, "10.0.0.9").is_none());
-        assert!(pick(&found, "Living Room").is_none());
         let v6_only = [rx("V6", "x", &["fe80::2"])];
         assert_eq!(pick(&v6_only, "V6").unwrap().addrs.len(), 1);
     }

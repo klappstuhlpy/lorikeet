@@ -2,7 +2,7 @@
 
 | Target | Version | Result | Notes |
 |---|---|---|---|
-| Apple TV 4K | tvOS 27.2.1 | Works | Pair-verify, FairPlay, ChaCha20 video, ALAC audio; about 1 s latency |
+| Apple TV 4K | tvOS 27.2.1 | Works | Pair-verify, FairPlay, ChaCha20-Poly1305 video, ALAC audio; about 1 s latency |
 | Other Apple TV models / tvOS versions | - | Untested | |
 | AirShow, UxPlay (AirPlay receivers) | - | Untested | Planned targets, not yet tried |
 | DLNA, Cast, Miracast | - | Not implemented | Later plans |

@@ -153,9 +153,14 @@ impl Backend for Real {
         .await;
         drop(capturer);
         res.map_err(|e| match e {
-            SendError::AirPlay(AirPlayError::Pairing(
-                PairError::NotPaired | PairError::Unauthenticated(_),
-            )) => "pairing no longer accepted; pair again".to_string(),
+            SendError::AirPlay(AirPlayError::Pairing(PairError::NotPaired)) => {
+                // The receiver forgot us: drop our copy so the next click asks for a PIN.
+                KeyringStore.forget(&r.id);
+                "pairing no longer accepted; pair again".to_string()
+            }
+            SendError::AirPlay(AirPlayError::Pairing(PairError::Unauthenticated(_))) => {
+                "pairing no longer accepted; pair again".to_string()
+            }
             e => e.to_string(),
         })
     }

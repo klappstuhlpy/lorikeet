@@ -1,0 +1,21 @@
+Lorikeet
+Copyright (C) 2026 The Lorikeet contributors. GPL-3.0-or-later, see LICENSE.
+
+Lorikeet is derived from, or ports code and protocol knowledge from, the open-source
+projects below. Their copyright and licence terms continue to apply to the derived parts.
+
+- RustPlay (GPL-3.0-or-later), Copyright (C) 2026 The RustPlay contributors.
+  Reference for the sender session flow, timing and clocks, and the ALAC encoder.
+- doubletake by omarroth (https://github.com/omarroth/doubletake), LGPL-3.0-or-later.
+  Reference for HAP pairing and framing, mirror setup, key derivation, ALAC and the
+  FairPlay SAP handshake. Ported to Rust and conveyed here under GPL-3.0-or-later as
+  LGPL-3.0 permits.
+- playfair / UxPlay / RPiPlay / shairplay lineage (GPL-3.0 and LGPL-2.1+), by Juho
+  Vahae-Herttua and others. The FairPlay code descends from this lineage via
+  doubletake and RustPlay; see https://github.com/FDH2/UxPlay for the original notices.
+
+Files influenced:
+- crates/lorikeet-fairplay/        (whole crate: doubletake, playfair lineage)
+- crates/lorikeet-airplay/src/hap.rs, session.rs, timing.rs, control.rs, keys.rs,
+  mirror_packet.rs                 (doubletake, RustPlay)
+- crates/lorikeet-audio/src/alac.rs (doubletake, RustPlay)

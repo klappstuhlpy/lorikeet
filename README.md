@@ -11,11 +11,12 @@ Open-source (GPL-3.0-or-later) Windows app, written in Rust, that mirrors your s
 Needs Rust, Node, and a GPU video encoder.
 
 ```
+cd app && npm ci && npm run build && cd ..   # first: the workspace needs app/dist
 cargo build --workspace
 cargo test --workspace
-cd app && npm ci && npx tauri build   # installer
+cd app && npx tauri build   # installer
 ```
 
 ## License
 
-GPL-3.0-or-later, see [LICENSE](LICENSE).
+GPL-3.0-or-later, see [LICENSE](LICENSE). Parts are derived from RustPlay, doubletake and the playfair lineage; see [NOTICE](NOTICE).
