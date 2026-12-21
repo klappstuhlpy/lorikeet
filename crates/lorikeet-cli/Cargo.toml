@@ -7,3 +7,7 @@ license.workspace = true
 [[bin]]
 name = "lorikeet"
 path = "src/main.rs"
+
+[dependencies]
+lorikeet-discovery = { path = "../lorikeet-discovery" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
