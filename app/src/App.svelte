@@ -2,7 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
-  import logo from "./logo.png";
+  import logo from "./logo_cyan.png";
 
   type Receiver = { id: string; name: string; model: string; paired: boolean };
 
