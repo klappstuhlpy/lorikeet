@@ -74,6 +74,7 @@ pub struct VideoParams {
 type Failure = Arc<watch::Sender<Option<AirPlayError>>>;
 
 fn fail(state: &Failure, e: AirPlayError) {
+    log::debug!("session failure: {e}");
     state.send_if_modified(|s| s.is_none() && s.replace(e).is_none());
 }
 
@@ -147,12 +148,17 @@ where
             pair_verify(&mut t, &c).await?;
             Ok(c)
         };
+        log::debug!("PIN pairing with X-Apple-HKP {hkp}");
         match attempt.await {
             Ok(c) => {
+                log::debug!("pair-setup and pair-verify ok (HKP {hkp}); saving credentials");
                 store.save(&c);
                 return Ok(c);
             }
-            Err(AirPlayError::Pairing(e)) if hkp_rejected(&e) => last = e.into(),
+            Err(AirPlayError::Pairing(e)) if hkp_rejected(&e) => {
+                log::debug!("pairing with HKP {hkp} refused: {e}");
+                last = e.into()
+            }
             Err(e) => return Err(e),
         }
     }
@@ -182,12 +188,17 @@ async fn verified_control(r: &Receiver, c: &Credentials) -> Result<(Control, Ses
     let mut last = AirPlayError::NoAddress;
     for hkp in [HKP_SCREEN_CAPTURE, HKP_LEGACY] {
         let mut ctl = Control::new(connect_any(&r.addrs, r.port).await?);
+        log::debug!("control connected to {:?}; pair-verify with X-Apple-HKP {hkp}", ctl.peer().ok());
         match pair_verify(&mut PairTransport { ctl: &mut ctl, hkp, client_id: &c.controller_id }, c).await {
             Ok(keys) => {
+                log::debug!("pair-verify ok (HKP {hkp}); control channel now encrypted");
                 ctl.encrypt(&keys.control_write, &keys.control_read);
                 return Ok((ctl, keys));
             }
-            Err(e) if hkp_rejected(&e) => last = e.into(),
+            Err(e) if hkp_rejected(&e) => {
+                log::debug!("pair-verify with HKP {hkp} refused: {e}");
+                last = e.into()
+            }
             Err(e) => return Err(e.into()),
         }
     }
@@ -207,12 +218,17 @@ async fn fairplay(ctl: &mut Control, shared: &[u8]) -> Result<Option<FairPlay>, 
     let r = ctl.request("POST", "/fp-setup", &et, Some(OCTETS), m1, REQUEST_TIMEOUT).await?;
     match r.status {
         200 => {}
-        404 => return Ok(None),
+        404 => {
+            log::debug!("receiver has no /fp-setup (404): FairPlay skipped");
+            return Ok(None);
+        }
         status => return Err(AirPlayError::Status { what: "fp-setup m1", status }),
     }
     let m3 = fp_setup_phase2(&mut fp, &r.body)?;
+    log::debug!("FairPlay m2 accepted, sending m3");
     let m4 = ctl.call("fp-setup m3", "POST", "/fp-setup", &et, Some(OCTETS), m3.clone()).await?;
     fp_confirm_m4(&fp, &m3, &m4.body)?;
+    log::debug!("FairPlay m4 confirmed");
     let raw: [u8; 16] = rand_bytes();
     let ekey = encrypt_stream_key(&fp, &raw)?;
     // pair-verify sent X-Apple-PD: 1, which asks the receiver to mix in the shared secret.
@@ -357,6 +373,12 @@ impl Session {
         timing::boot_now();
         let (mut ctl, keys) = verified_control(r, creds).await?;
         let core_utils = r.features & CORE_UTILS_MASK != 0;
+        log::debug!(
+            "features {:#x}: CoreUtils {core_utils}, FairPlay {}, streamConnections {}",
+            r.features,
+            r.features & FEATURE_FAIRPLAY != 0,
+            r.features & FEATURE_STREAM_CONNECTIONS != 0
+        );
         let fp = if r.features & FEATURE_FAIRPLAY != 0 { fairplay(&mut ctl, &keys.shared).await? } else { None };
         let peer = ctl.peer()?;
         let host = match peer.ip() {
@@ -677,6 +699,9 @@ async fn build_inner(
         learned.record_pending = !d.get("skipRecord").and_then(Value::as_boolean).unwrap_or(false);
     }
     let (adata_port, actl_port_peer) = reply_stream(&d, 96).map(audio_ports).unwrap_or((0, 0));
+    log::debug!(
+        "screen audio: streamConnections layout {layout}, receiver data port {adata_port}, control port {actl_port_peer}"
+    );
 
     let video_id = u64::from_be_bytes(rand_bytes()) >> 1;
     let video_uri = p.uri.rsplit_once('/').map(|(base, _)| format!("{base}/{video_id}")).unwrap_or_default();
@@ -695,6 +720,7 @@ async fn build_inner(
         .map_err(|_| AirPlayError::Connect("video data channel: timed out".into()))?
         .map_err(|e| AirPlayError::Connect(format!("video data channel: {e}")))?;
     let _ = data.set_nodelay(true);
+    log::debug!("video data channel connected to port {data_port}; event port {}", learned.event_port);
 
     if learned.record_pending {
         let status = record(ctl, p).await?;
@@ -712,6 +738,11 @@ async fn build_inner(
         let (k, iv) = video_aes_key_iv(&p.shk, video_id);
         StreamCipher::Ctr(Box::new(new_ctr(&k, &iv)))
     };
+    log::debug!(
+        "video cipher {}; screen audio {}",
+        if p.core_utils { "ChaCha20-Poly1305 (DataStream key)" } else { "AES-128-CTR (shk)" },
+        if p.core_utils && adata_port > 0 && actl_port_peer > 0 { "on" } else { "off" }
+    );
     // ponytail: screen audio only on CoreUtils receivers (ChaCha `shk`); legacy receivers want
     // AES-CBC with the FairPlay key, add it when such a receiver is in the test matrix.
     let audio = (p.core_utils && adata_port > 0 && actl_port_peer > 0).then(|| Audio {

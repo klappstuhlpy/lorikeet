@@ -39,6 +39,10 @@ fn alac_noise_falls_back_to_verbatim() {
     let out = encode_alac_frame(&pcm);
     assert_eq!(&out[..6], [0x20, 0x00, 0x12, 0x00, 0x00, 0x02]);
     assert_eq!(out.len(), (23 + 32 + 704 * 16 + 3usize).div_ceil(8));
+    // The bring-up switch produces the same verbatim frame for any input.
+    assert_eq!(try_encode_alac_frame_verbatim(&pcm).unwrap(), out);
+    let quiet = try_encode_alac_frame_verbatim(&[]).unwrap();
+    assert_eq!((&quiet[..6], quiet.len()), (&out[..6], out.len()));
 }
 
 #[test]

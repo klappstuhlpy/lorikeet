@@ -4,10 +4,29 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "lorikeet_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "lorikeet"
 path = "src/main.rs"
 
 [dependencies]
+lorikeet-airplay = { path = "../lorikeet-airplay" }
+lorikeet-audio = { path = "../lorikeet-audio" }
+lorikeet-capture = { path = "../lorikeet-capture" }
 lorikeet-discovery = { path = "../lorikeet-discovery" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+lorikeet-encode = { path = "../lorikeet-encode" }
+lorikeet-pairing = { path = "../lorikeet-pairing" }
+log = "0.4"
+rand = "0.8"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "io-std"] }
+
+[dev-dependencies]
+lorikeet-airplay = { path = "../lorikeet-airplay", features = ["testing"] }
+windows = { version = "0.61", features = [
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }

@@ -174,13 +174,23 @@ impl Control {
             h.push(("Content-Type".into(), ct.into()));
         }
         let msg = Request { method: method.into(), uri: uri.into(), headers: h, body }.encode(self.cseq);
+        let enc = if self.hap.is_some() { "encrypted" } else { "plain" };
         let exchange = async {
             write_message(&mut self.io, &mut self.hap, &msg).await?;
             read_message(&mut self.io, &mut self.hap, &mut self.raw, &mut self.plain, decode_response).await
         };
-        tokio::time::timeout(timeout, exchange)
+        // Bring-up trace: method, path, status and sizes only; bodies carry key material.
+        let level = if uri == "/feedback" { log::Level::Trace } else { log::Level::Debug };
+        log::log!(level, "-> {method} {uri} ({} body bytes, {enc})", msg.len());
+        let r = tokio::time::timeout(timeout, exchange)
             .await
-            .map_err(|_| AirPlayError::Disconnected(format!("{method} {uri}: no answer within {timeout:?}")))?
+            .map_err(|_| AirPlayError::Disconnected(format!("{method} {uri}: no answer within {timeout:?}")))
+            .and_then(|r| r);
+        match &r {
+            Ok(resp) => log::log!(level, "<- {method} {uri}: {} ({} body bytes)", resp.status, resp.body.len()),
+            Err(e) => log::debug!("<- {method} {uri}: {e}"),
+        }
+        r
     }
 
     /// Like [`request`](Self::request) but anything except 200 is an error naming the step.

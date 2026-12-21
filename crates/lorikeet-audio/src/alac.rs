@@ -164,7 +164,7 @@ impl AlacEncoder {
     }
 }
 
-fn encode_verbatim(out: &mut Vec<u8>, pcm: &[i16], frames: usize) {
+pub(crate) fn encode_verbatim(out: &mut Vec<u8>, pcm: &[i16], frames: usize) {
     let mut w = BitWriter::new(out);
     w.write(1, 3);
     w.write(0, 4);

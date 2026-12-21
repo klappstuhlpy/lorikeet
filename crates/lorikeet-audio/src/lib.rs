@@ -47,6 +47,23 @@ pub fn encode_alac_frame(pcm: &[i16]) -> Vec<u8> {
 }
 
 pub fn try_encode_alac_frame(pcm: &[i16]) -> Result<Vec<u8>, AudioError> {
+    let buf = padded_frame(pcm)?;
+    let mut out = Vec::with_capacity(1500);
+    alac::AlacEncoder::new(ALAC_FRAME_SAMPLES).encode(&buf, &mut out)?;
+    Ok(out)
+}
+
+/// Like [`try_encode_alac_frame`] but always the uncompressed (verbatim) ALAC frame.
+/// Bring-up switch (`LORIKEET_ALAC=verbatim` in the CLI): rules out the compressed path
+/// when a receiver plays noise or nothing.
+pub fn try_encode_alac_frame_verbatim(pcm: &[i16]) -> Result<Vec<u8>, AudioError> {
+    let buf = padded_frame(pcm)?;
+    let mut out = Vec::with_capacity(1500);
+    alac::encode_verbatim(&mut out, &buf, ALAC_FRAME_SAMPLES);
+    Ok(out)
+}
+
+fn padded_frame(pcm: &[i16]) -> Result<[i16; ALAC_FRAME_SAMPLES * 2], AudioError> {
     const N: usize = ALAC_FRAME_SAMPLES * 2;
     if !pcm.len().is_multiple_of(2) {
         return Err(AudioError::InvalidInput("odd number of samples (need interleaved stereo)"));
@@ -56,9 +73,7 @@ pub fn try_encode_alac_frame(pcm: &[i16]) -> Result<Vec<u8>, AudioError> {
     }
     let mut buf = [0i16; N];
     buf[..pcm.len()].copy_from_slice(pcm);
-    let mut out = Vec::with_capacity(1500);
-    alac::AlacEncoder::new(ALAC_FRAME_SAMPLES).encode(&buf, &mut out)?;
-    Ok(out)
+    Ok(buf)
 }
 
 #[cfg(windows)]
