@@ -1,13 +1,42 @@
+/* Petrol surfaces and the logo's cyan. light-dark() follows color-scheme, set per theme. */
 :root {
   color-scheme: light dark;
-  --bg: #f6f7f9; --panel: #fff; --ink: #14181f; --dim: #69707d; --line: #e1e4e9;
-  --blue: #0a84ff; --bad: #c4261d;
-  font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --bg: light-dark(#f1f6f7, #11242c);
+  --well: light-dark(#e1ebee, #0b1a20);
+  --hover: light-dark(#e6eff1, #193440);
+  --ink: light-dark(#0f262e, #e8f3f6);
+  --dim: light-dark(#4c656e, #94afb9);
+  --line: light-dark(#cfdde1, #234350);
+  --accent: light-dark(#006f88, #22ccf2);
+  --on-accent: light-dark(#ffffff, #062029);
+  --tint: color-mix(in srgb, var(--accent) 15%, transparent);
+  --bad: light-dark(#b3261e, #ff9a8f);
+  --row: 40px;
+  --gap: 14px;
+  font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #1b1d22; --panel: #25282f; --ink: #eef0f3; --dim: #98a0ad; --line: #353943; --bad: #ff7b72; }
-}
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-accent="green"] { --accent: light-dark(#1c7340, #5cd98d); }
+:root[data-accent="violet"] { --accent: light-dark(#6547c0, #b6a1ff); }
+:root[data-accent="coral"] { --accent: light-dark(#b23a2a, #ff937f); }
+:root[data-accent="amber"] { --accent: light-dark(#855600, #f6bd4b); }
+:root[data-density="compact"] { --row: 32px; --gap: 9px; }
+
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); overflow: hidden; user-select: none; }
-button, select, input { font: inherit; color: inherit; }
-button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+body { margin: 0; background: var(--bg); color: var(--ink); overflow: hidden auto; scrollbar-width: thin; user-select: none; }
+button, input { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1, h2, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+h2 { font-size: 13px; font-weight: 600; }
+
+.icon-btn { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: var(--dim); flex: none; }
+.icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.icon-btn:disabled { opacity: .4; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
