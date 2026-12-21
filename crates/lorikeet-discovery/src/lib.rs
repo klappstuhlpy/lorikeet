@@ -39,6 +39,10 @@ fn parse_features(s: &str) -> Result<u64, DiscoveryError> {
     }
 }
 
+fn clean(s: &str, max: usize) -> String {
+    s.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).take(max).collect()
+}
+
 /// PIN/password rule: `pw=true`, or any `pin` key present, or `flags` bit 0x8
 /// (password required in the AirPlay status flags).
 pub fn parse_airplay_txt(
@@ -47,7 +51,7 @@ pub fn parse_airplay_txt(
     addrs: &[IpAddr],
     txt: &HashMap<String, String>,
 ) -> Result<Receiver, DiscoveryError> {
-    let id = txt.get("deviceid").filter(|s| !s.is_empty()).ok_or(DiscoveryError::MissingKey("deviceid"))?.clone();
+    let id = clean(txt.get("deviceid").filter(|s| !s.is_empty()).ok_or(DiscoveryError::MissingKey("deviceid"))?, 64);
     let features = txt.get("features").map(|s| parse_features(s)).transpose()?.unwrap_or(0);
     let flags = match txt.get("flags") {
         Some(f) => hex(f).ok_or_else(|| DiscoveryError::BadValue("flags", f.clone()))?,
@@ -60,8 +64,8 @@ pub fn parse_airplay_txt(
     addrs.sort_by_key(|a| a.is_ipv6());
     Ok(Receiver {
         id,
-        name: name.to_string(),
-        model: txt.get("model").cloned().unwrap_or_default(),
+        name: clean(name, 64),
+        model: clean(txt.get("model").map_or("", |m| m), 32),
         addrs,
         port,
         features,
