@@ -417,6 +417,7 @@ async fn settings_survive_a_restart() {
         .set_settings(Settings {
             quality: Quality::High,
             theme: Theme::Dark,
+            animations: false,
             fps: 47,
             bitrate_kbps: Some(1),
             ..stale
@@ -425,6 +426,7 @@ async fn settings_survive_a_restart() {
     assert_eq!((got.fps, got.bitrate_kbps), (30, Some(1000)));
     let again = with_file(&f);
     assert_eq!(again.settings(), got);
+    assert!(!got.animations && Settings::default().animations);
     assert_eq!(got.volume, 30, "a stale UI copy does not undo the volume");
     assert_eq!(got.last_device.as_deref(), Some("AA"));
     assert_eq!(again.source(), Source::Display { index: 1 });

@@ -73,6 +73,7 @@ pub struct Settings {
     pub last_device: Option<String>,
     pub auto_hide: bool,
     pub autostart: bool,
+    pub animations: bool,
 }
 
 impl Default for Settings {
@@ -94,6 +95,7 @@ impl Default for Settings {
             last_device: None,
             auto_hide: true,
             autostart: false,
+            animations: true,
         }
     }
 }

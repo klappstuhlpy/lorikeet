@@ -1,0 +1,82 @@
+# Usage
+
+The GUI described here has not yet been run against a real TV; the CLI has. Where a sentence comes from reading the code rather than from using it, it says so.
+
+## Tray app
+
+Lorikeet starts hidden in the system tray. Left-click the icon to open the popup above it; click again, or click elsewhere (see "Hide when I click elsewhere"), to close it. Right-click shows a menu with **Quit Lorikeet**, which tears down a running session first. The tray icon is white when idle and cyan while streaming.
+
+**Header.** The logo is the status light: dim waves when idle, animated while connecting, fully lit while the TV shows the picture. Next to it: what is shared and a status line.
+
+**Transport row.** Start or Stop; Pause/Resume (frozen picture, silent audio, session stays up); show mouse pointer; share audio. Below it, a volume slider and mute for the sound on the TV.
+
+**From** (what to share)
+
+| Row | Meaning |
+|---|---|
+| Display N | A whole monitor, with its resolution. |
+| Application | Expands a list of open top-level windows. Minimised windows are listed but disabled. Tool windows, hidden or untitled windows and Lorikeet itself are not listed. |
+| Audio only | System sound with a black picture. |
+| Extend desktop, Media... | Greyed out, marked Planned. |
+
+Changing the source while streaming switches inside the same AirPlay session. If the new source cannot be captured, the old one keeps running and the reason is shown. If a shared window is closed or a display is unplugged, the session ends with a message. A chosen window is not remembered across restarts (window handles are not stable); Lorikeet falls back to Display 1.
+
+**To** (where to send): Apple TVs found by mDNS, each marked Paired, Needs PIN, or Connected. The refresh button rescans. Choosing an unpaired TV makes it show a PIN; type the 4 digits and press Pair. If the TV asks again, the dialog says so, enter the new code. Pairing succeeds once, then later starts need no PIN.
+
+**Footer.** Shows the configured fps and bitrate while streaming (targets, not measurements), and the settings button.
+
+## Settings
+
+All settings are saved to `settings.json` in the app config folder (Tauri's `app_config_dir`, identifier `dev.lorikeet.app`). A missing, damaged or other-version file means defaults; values are clamped on load.
+
+| Setting | Values (default) | When it applies |
+|---|---|---|
+| Quality | `low` 720p, `balanced` 1080p (default), `high` 1080p at a higher bitrate | next start |
+| Frames per second | 30 (default) or 60 | next start |
+| Bitrate | Auto (default) or manual 1000 to 50000 kbit/s | next start |
+| Share audio | on | live |
+| Show mouse pointer | on | live |
+| Volume / mute | 100 / off | live |
+| Remember last source and device | on (a remembered window is never restored) | |
+| Theme | System (default), Light, Dark | live |
+| Accent colour | cyan, green, violet, coral, amber | live |
+| Spacing | Comfortable (default), Compact | live |
+| Hide when I click elsewhere | on | live |
+| Start with Windows | off; writes `HKCU\...\Run\Lorikeet` | live |
+| Animations | on (UI motion) | |
+
+Auto bitrate is 4000, 8000 or 16000 kbit/s for low, balanced, high, times 1.5 at 60 fps. Both 1080p presets send 1920x1080; sources of another shape are letterboxed.
+
+Note: an MSI uninstall does not remove the "Start with Windows" entry. Turn it off before uninstalling.
+
+## Command line
+
+`lorikeet` is the CLI binary (`cargo build --release -p lorikeet-cli`, then `target/release/lorikeet.exe`).
+
+```
+usage: lorikeet [-v] <command>
+  list                                     show AirPlay receivers on the network
+  pair <name|ip>                           pair with a receiver (enter the PIN shown on the TV)
+  send <name|ip> [--monitor N] [--fps 30] [--bitrate 8000]
+                                           mirror a monitor (and system audio) until Ctrl-C
+  --version
+  -v / LORIKEET_LOG=1 (or =trace)          print every handshake step to stderr (no secrets)
+  LORIKEET_ALAC=verbatim                   send uncompressed ALAC (audio bring-up switch)
+```
+
+- **Target.** `<name|ip>` is matched against the receiver's name or device id (case-insensitive) or one of its IP addresses. If nothing matches, the error lists what was found.
+- **list.** Four tab-separated columns: name, model, addresses, port. Discovery listens for 4 s.
+- **pair.** Asks for the PIN on the TV; three attempts. A successful pair replaces any stored entry for that TV.
+- **send.** `--monitor` is zero-based (default 0); `--fps` default 30, at most 60; `--bitrate` in kbit/s, default 8000. Output is scaled to fit 1920x1080 keeping the aspect ratio. If system audio cannot be opened, silence is sent.
+- **Exit codes.** 0 stopped by you, 2 the TV went away, 1 anything else.
+
+Example (neutral values):
+
+```
+> lorikeet list
+Living Room	AppleTV11,1	192.0.2.10	7000
+> lorikeet pair "Living Room"
+Enter the 4-digit PIN shown on the TV: <type it>
+Paired with Living Room. Run: lorikeet send "Living Room"
+> lorikeet send 192.0.2.10
+```

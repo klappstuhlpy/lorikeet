@@ -69,6 +69,7 @@
 <section aria-labelledby="s-look">
   <h2 id="s-look">Appearance</h2>
   {@render choice("Theme", "theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}
+  {@render toggle("Animations", "animations")}
   {@render choice("Spacing", "density", [["comfortable", "Comfortable"], ["compact", "Compact"]])}
   <fieldset>
     <legend>Accent colour</legend>
@@ -104,14 +105,17 @@
   .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   [role="switch"] { appearance: none; position: relative; flex: none; width: 36px; height: 20px; margin: 0; border-radius: 10px; background: var(--well); border: 1px solid var(--dim); cursor: pointer; transition: background-color .15s; }
-  [role="switch"]::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--dim); transition: translate .15s; }
+  [role="switch"]::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--dim); transition: translate .22s var(--spring), width .12s, background-color .15s; }
   [role="switch"]:checked { background: var(--accent); border-color: var(--accent); }
   [role="switch"]:checked::before { translate: 16px; background: var(--on-accent); }
+  [role="switch"]:active::before { width: 16px; }
+  [role="switch"]:checked:active::before { translate: 12px; }
 
   .num { width: 88px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--dim); background: var(--well); text-align: right; font-variant-numeric: tabular-nums; }
 
   .swatches { display: flex; gap: 8px; }
-  .swatches input { appearance: none; width: 22px; height: 22px; margin: 0; border-radius: 50%; background: var(--c); cursor: pointer; }
+  .swatches input { appearance: none; transition: box-shadow .18s var(--spring), scale .14s var(--spring); width: 22px; height: 22px; margin: 0; border-radius: 50%; background: var(--c); cursor: pointer; }
+  .swatches input:hover { scale: 1.15; }
   .swatches input:checked { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ink); }
   .swatches input:focus-visible { outline-offset: 5px; }
   .cyan { --c: light-dark(#006f88, #22ccf2); }

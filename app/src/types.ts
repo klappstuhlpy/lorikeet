@@ -22,4 +22,5 @@ export type Settings = {
   last_device: string | null;
   auto_hide: boolean;
   autostart: boolean;
+  animations: boolean;
 };
