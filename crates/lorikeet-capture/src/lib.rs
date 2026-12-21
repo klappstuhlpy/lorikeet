@@ -141,6 +141,11 @@ fn monitors() -> Vec<HMONITOR> {
     primary_first(list)
 }
 
+/// Number of monitors; valid `Target::Monitor` indices are `0..monitor_count()`.
+pub fn monitor_count() -> usize {
+    monitors().len()
+}
+
 /// Raw handle of the capture item, for liveness polling (stored as integers to stay `Send`).
 #[derive(Clone, Copy)]
 enum Alive {

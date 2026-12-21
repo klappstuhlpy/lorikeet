@@ -3,10 +3,9 @@ use std::time::{Duration, Instant};
 
 use lorikeet_airplay::{AirPlayError, PairError, Receiver};
 use lorikeet_capture::{Capturer, Target};
-use lorikeet_cli::{exit_code, fit_1080p, mirror, pick, SendError, SendOptions, Video};
+use lorikeet_cli::{controller_id, exit_code, fit_1080p, mirror, pick, SendError, SendOptions, Video};
 use lorikeet_encode::{Encoder, EncoderConfig};
 use lorikeet_pairing::{CredentialStore, KeyringStore};
-use rand::RngCore;
 
 const USAGE: &str = "usage: lorikeet [-v] <command>
   list                                     show AirPlay receivers on the network
@@ -90,13 +89,6 @@ async fn find(target: &str) -> Receiver {
     });
     log::debug!("{} ({}) at {:?} port {}, features {:#x}", r.name, r.id, r.addrs, r.port, r.features);
     r
-}
-
-fn controller_id() -> String {
-    let mut u = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut u);
-    let h: String = u.iter().map(|b| format!("{b:02X}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 async fn read_pin() -> Option<String> {

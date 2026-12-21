@@ -11,6 +11,7 @@ use lorikeet_airplay::{AirPlayError, Credentials, Receiver, Session, VideoParams
 use lorikeet_audio::{PcmChunk, ALAC_FRAME_SAMPLES, SAMPLE_RATE};
 use lorikeet_capture::Frame;
 use lorikeet_encode::{EncodeError, Encoded, Encoder};
+use rand::RngCore;
 use tokio::sync::mpsc;
 
 /// An idle desktop yields no capture frames; re-encode the last one at least this often.
@@ -47,6 +48,14 @@ pub fn exit_code(r: &Result<(), SendError>) -> i32 {
         Err(SendError::Disconnected(_)) => 2,
         Err(_) => 1,
     }
+}
+
+/// A random UUID-shaped controller id for pairing.
+pub fn controller_id() -> String {
+    let mut u = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut u);
+    let h: String = u.iter().map(|b| format!("{b:02X}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 /// The receiver the user named: by IP address, name or device id (case-insensitive). Only its
@@ -95,13 +104,19 @@ pub struct Video {
 /// Connects to `r` and mirrors until `stop` resolves (TEARDOWN, `Ok`) or the receiver goes
 /// away (`Err(Disconnected)`, noticed within 5 s). `audio` is the system-audio loopback;
 /// silence is sent while it delivers nothing (or when it is `None`).
-pub async fn mirror(
+pub async fn mirror(r: &Receiver, creds: &Credentials, video: Video, audio: Option<mpsc::Receiver<PcmChunk>>, opts: SendOptions, stop: impl Future<Output = ()>) -> Result<(), SendError> {
+    mirror_notify(r, creds, video, audio, opts, stop, || {}).await
+}
+
+/// [`mirror`], calling `connected` once the session is established (the GUI's "streaming").
+pub async fn mirror_notify(
     r: &Receiver,
     creds: &Credentials,
     video: Video,
     mut audio: Option<mpsc::Receiver<PcmChunk>>,
     opts: SendOptions,
     stop: impl Future<Output = ()>,
+    connected: impl FnOnce(),
 ) -> Result<(), SendError> {
     let Video { encoder, first, mut frames } = video;
     let (width, height) = encoder.encode_size();
@@ -123,6 +138,7 @@ pub async fn mirror(
         })?,
     };
     log::debug!("session established");
+    connected();
     let mut v = VideoState::new(encoder, opts);
     let mut a = AudioPump { verbatim: opts.verbatim_alac, enabled: true, ..AudioPump::default() };
     v.frame(&mut session, first).await?;

@@ -1,0 +1,23 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "app_lib"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+lorikeet-airplay = { path = "../../crates/lorikeet-airplay" }
+lorikeet-audio = { path = "../../crates/lorikeet-audio" }
+lorikeet-capture = { path = "../../crates/lorikeet-capture" }
+lorikeet-cli = { path = "../../crates/lorikeet-cli" }
+lorikeet-discovery = { path = "../../crates/lorikeet-discovery" }
+lorikeet-encode = { path = "../../crates/lorikeet-encode" }
+lorikeet-pairing = { path = "../../crates/lorikeet-pairing" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
