@@ -71,9 +71,11 @@ dependencies = [
  "lorikeet-encode",
  "lorikeet-pairing",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tokio",
+ "windows 0.61.3",
 ]
 
 [[package]]

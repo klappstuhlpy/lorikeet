@@ -1,26 +1,35 @@
 //! The real backend (discovery, Windows credential store, capture -> encode -> AirPlay) and
 //! the Tauri tray/window wiring. Needs a desktop session, the network and a GPU encoder, so
 //! it is not unit-tested; `Controller` carries the logic.
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use std::time::Instant;
 
 use lorikeet_airplay::{AirPlayError, PairError, Receiver};
-use lorikeet_capture::{Capturer, Target};
-use lorikeet_cli::{controller_id, fit_1080p, mirror_notify, pick, SendError, SendOptions, Video};
+use lorikeet_capture::{Capturer, Frame, Target};
+use lorikeet_cli::{controller_id, mirror_notify, pick, NewSource, SendError, SendOptions, Video};
 use lorikeet_encode::{Encoder, EncoderConfig};
 use lorikeet_pairing::{CredentialStore, KeyringStore};
+use serde::Serialize;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, PhysicalPosition, State, WindowEvent};
-use tokio::sync::oneshot;
+use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+use tokio::sync::{mpsc, oneshot};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+};
 
-use crate::{Backend, Controller, Fail, Pins, ReceiverDto};
+use crate::{
+    Backend, Controller, Fail, Job, Live, MirrorInfo, Pins, ReceiverDto, Settings, Source,
+};
 
 const DISCOVERY: Duration = Duration::from_secs(3);
-const FPS: u32 = 30;
-const BITRATE_KBPS: u32 = 8000;
+/// Popup width in CSS pixels, as in tauri.conf.json.
+const WIDTH: f64 = 360.0;
 
 #[derive(Default)]
 pub struct Real {
@@ -105,53 +114,84 @@ impl Backend for Real {
         }
     }
 
-    async fn mirror(
-        &self,
-        id: &str,
-        monitor: usize,
-        ready: Box<dyn FnOnce() + Send>,
-        stop: oneshot::Receiver<()>,
-    ) -> Result<(), String> {
+    async fn mirror(&self, id: &str, job: Job, stop: oneshot::Receiver<()>) -> Result<(), String> {
         let r = self.lookup(id).await?;
         let creds = KeyringStore.load(&r.id).ok_or("not paired")?;
+        let Job {
+            source,
+            settings,
+            controls,
+            live: mut changes,
+            ready,
+            info,
+        } = job;
         let opts = SendOptions {
-            fps: FPS,
-            bitrate_kbps: BITRATE_KBPS,
+            fps: settings.fps,
+            bitrate_kbps: settings.effective_kbps(),
             verbatim_alac: false,
         };
-        let (capturer, mut frames) = Capturer::start(Target::Monitor(monitor), opts.fps)
-            .map_err(|e| format!("screen capture: {e}"))?;
-        let first = match tokio::time::timeout(Duration::from_secs(5), frames.recv()).await {
-            Ok(Some(f)) => f,
-            _ => return Err("screen capture delivered no frame".into()),
-        };
-        let (width, height) = fit_1080p(first.width, first.height);
-        let cfg = EncoderConfig {
+        // Every source is letterboxed into the same picture size on one GPU device. That is
+        // what lets the source change without the receiver noticing.
+        let (width, height) = settings.size();
+        let encoder = Encoder::new(EncoderConfig {
             width,
             height,
             fps: opts.fps,
             bitrate_kbps: opts.bitrate_kbps,
+        })
+        .map_err(|e| format!("video encoder: {e}"))?;
+        let device = encoder.device().clone();
+        let mut cursor = settings.show_cursor;
+        let o = open(&source, &settings, cursor, &device).await?;
+        info(o.info);
+        let video = Video {
+            encoder,
+            first: o.first,
+            frames: o.frames,
         };
-        let encoder = Encoder::with_device(cfg, capturer.device())
-            .map_err(|e| format!("video encoder: {e}"))?;
+        let current = Mutex::new((source, o.feed));
+        let (src_tx, sources) = mpsc::channel(1);
         let audio = lorikeet_audio::start_loopback().ok(); // no loopback: silence is sent
-        let res = mirror_notify(
-            &r,
-            &creds,
-            Video {
-                encoder,
-                first,
-                frames,
-            },
-            audio,
-            opts,
-            async {
-                let _ = stop.await;
-            },
-            ready,
-        )
-        .await;
-        drop(capturer);
+        let live = lorikeet_cli::Live { controls, sources };
+        let stop = async {
+            let _ = stop.await;
+        };
+        let changes = async {
+            while let Some(c) = changes.recv().await {
+                match c {
+                    Live::Cursor(on) => {
+                        cursor = on;
+                        if let Feed::Capture(c) = &lock(&current).1 {
+                            c.set_cursor(on);
+                        }
+                    }
+                    Live::Source(source, done) => {
+                        let res = match open(&source, &settings, cursor, &device).await {
+                            Ok(o) => {
+                                let (taken, was_taken) = oneshot::channel();
+                                let new = NewSource {
+                                    first: o.first,
+                                    frames: o.frames,
+                                    taken,
+                                };
+                                if src_tx.send(new).await.is_ok() && was_taken.await.is_ok() {
+                                    *lock(&current) = (source, o.feed); // stops the old capture
+                                    info(o.info);
+                                }
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
+                        };
+                        let _ = done.send(res);
+                    }
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        let res = tokio::select! {
+            r = mirror_notify(&r, &creds, video, audio, opts, live, stop, ready) => r,
+            () = changes => Ok(()), // never ends
+        };
         res.map_err(|e| match e {
             SendError::AirPlay(AirPlayError::Pairing(PairError::NotPaired)) => {
                 // The receiver forgot us: drop our copy so the next click asks for a PIN.
@@ -161,9 +201,87 @@ impl Backend for Real {
             SendError::AirPlay(AirPlayError::Pairing(PairError::Unauthenticated(_))) => {
                 "pairing no longer accepted; pair again".to_string()
             }
+            SendError::CaptureEnded => match &*lock(&current) {
+                (_, Feed::Capture(c)) if c.last_error().is_some() => {
+                    format!("screen capture: {}", c.last_error().expect("just checked"))
+                }
+                (Source::Window { .. }, _) => "The shared window was closed".to_string(),
+                _ => "The shared display was disconnected".to_string(),
+            },
             e => e.to_string(),
         })
     }
+}
+
+/// Keeps a source delivering; dropping it stops the source.
+enum Feed {
+    Capture(Capturer),
+    /// Audio only: an open channel without frames. The pipeline then repeats the black first
+    /// frame once a second, as it does for an idle desktop.
+    Black(#[allow(dead_code)] mpsc::Sender<Frame>),
+}
+
+struct Opened {
+    first: Frame,
+    frames: mpsc::Receiver<Frame>,
+    feed: Feed,
+    info: MirrorInfo,
+}
+
+async fn open(
+    source: &Source,
+    s: &Settings,
+    cursor: bool,
+    device: &ID3D11Device,
+) -> Result<Opened, String> {
+    let info = |source, width, height| MirrorInfo {
+        source,
+        width,
+        height,
+        fps: s.fps,
+        bitrate_kbps: s.effective_kbps(),
+        paused: false,
+    };
+    let (target, label) = match source {
+        Source::Audio => {
+            let (w, h) = s.size();
+            let first = Frame::black(device, w, h).map_err(|e| e.to_string())?;
+            let (tx, frames) = mpsc::channel(1);
+            return Ok(Opened {
+                first,
+                frames,
+                feed: Feed::Black(tx),
+                info: info("Audio only".into(), 0, 0),
+            });
+        }
+        Source::Display { index } => (Target::Monitor(*index), format!("Display {}", index + 1)),
+        Source::Window { id } => {
+            let w = lorikeet_capture::window_list()
+                .into_iter()
+                .find(|w| w.hwnd == *id)
+                .ok_or("That window is no longer open")?;
+            if w.minimized {
+                return Err("That window is minimised. Restore it first".into());
+            }
+            (Target::Window(*id), w.title)
+        }
+    };
+    let (capturer, mut frames) = Capturer::start_on(target, s.fps, cursor, Some(device))
+        .map_err(|e| format!("screen capture: {e}"))?;
+    let first = match tokio::time::timeout(Duration::from_secs(5), frames.recv()).await {
+        Ok(Some(f)) => f,
+        _ => return Err("screen capture delivered no frame".into()),
+    };
+    Ok(Opened {
+        info: info(label, first.width, first.height),
+        first,
+        frames,
+        feed: Feed::Capture(capturer),
+    })
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 type C = Controller<Real>;
@@ -201,6 +319,141 @@ fn list_monitors() -> Vec<String> {
         .collect()
 }
 
+#[derive(Serialize)]
+struct DisplayDto {
+    index: usize,
+    width: u32,
+    height: u32,
+    primary: bool,
+}
+
+#[derive(Serialize)]
+struct WindowDto {
+    id: isize,
+    title: String,
+    exe: String,
+    minimized: bool,
+}
+
+#[derive(Serialize)]
+struct Sources {
+    displays: Vec<DisplayDto>,
+    windows: Vec<WindowDto>,
+    /// The selected one.
+    current: Source,
+}
+
+#[tauri::command]
+async fn list_sources(c: State<'_, C>) -> Result<Sources, ()> {
+    Ok(Sources {
+        displays: lorikeet_capture::monitor_list()
+            .into_iter()
+            .map(|m| DisplayDto {
+                index: m.index,
+                width: m.width,
+                height: m.height,
+                primary: m.primary,
+            })
+            .collect(),
+        windows: lorikeet_capture::window_list()
+            .into_iter()
+            .map(|w| WindowDto {
+                id: w.hwnd,
+                title: w.title,
+                exe: w.exe,
+                minimized: w.minimized,
+            })
+            .collect(),
+        current: c.source(),
+    })
+}
+
+#[tauri::command]
+async fn set_source(c: State<'_, C>, source: Source) -> Result<(), String> {
+    c.set_source(source).await
+}
+
+#[tauri::command]
+async fn pause_mirror(c: State<'_, C>, paused: bool) -> Result<(), String> {
+    c.pause_mirror(paused)
+}
+
+#[tauri::command]
+async fn set_volume(c: State<'_, C>, volume: u8) -> Result<(), ()> {
+    c.set_volume(volume);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_mute(c: State<'_, C>, muted: bool) -> Result<(), ()> {
+    c.set_mute(muted);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_settings(c: State<'_, C>) -> Settings {
+    c.settings()
+}
+
+#[tauri::command]
+async fn set_settings(c: State<'_, C>, settings: Settings) -> Result<Settings, String> {
+    if settings.autostart != c.settings().autostart {
+        set_autostart(settings.autostart).map_err(|e| format!("could not change startup: {e}"))?;
+    }
+    c.set_settings(settings)
+}
+
+/// Adds or removes Lorikeet in the current user's `Run` key.
+fn set_autostart(on: bool) -> Result<(), String> {
+    let (key, name) = (
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+        w!("Lorikeet"),
+    );
+    let res = if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let cmd = HSTRING::from(format!("\"{}\"", exe.display()));
+        let bytes = (cmd.len() as u32 + 1) * 2; // UTF-16 with the terminating NUL
+                                                // SAFETY: `cmd` is NUL-terminated UTF-16 of `bytes` bytes and outlives the call.
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key,
+                name,
+                REG_SZ.0,
+                Some(cmd.as_ptr().cast()),
+                bytes,
+            )
+        }
+    } else {
+        // SAFETY: plain call with static strings.
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name) } {
+            ERROR_FILE_NOT_FOUND => return Ok(()),
+            r => r,
+        }
+    };
+    res.ok().map_err(|e| e.message())
+}
+
+/// Fits the popup to its content (CSS pixels), growing upwards from the tray.
+#[tauri::command]
+async fn fit_height(w: WebviewWindow, height: f64) -> Result<(), ()> {
+    let fit = || -> tauri::Result<()> {
+        let scale = w.scale_factor()?;
+        let screen = w
+            .current_monitor()?
+            .map_or(800.0, |m| f64::from(m.size().height) / scale);
+        let (pos, old) = (w.outer_position()?, w.outer_size()?);
+        w.set_size(LogicalSize::new(
+            WIDTH,
+            height.clamp(160.0, (screen - 80.0).max(160.0)),
+        ))?;
+        let grown = w.outer_size()?.height as i32 - old.height as i32;
+        w.set_position(PhysicalPosition::new(pos.x, (pos.y - grown).max(0)))
+    };
+    let _ = fit(); // purely cosmetic: the content scrolls otherwise
+    Ok(())
+}
+
 #[tauri::command]
 fn set_monitor(c: State<'_, C>, index: usize) {
     c.set_monitor(index);
@@ -221,12 +474,22 @@ pub fn run() {
             stop_mirror,
             list_monitors,
             set_monitor,
+            list_sources,
+            set_source,
+            pause_mirror,
+            set_volume,
+            set_mute,
+            get_settings,
+            set_settings,
+            fit_height,
             current_state
         ])
         .setup(move |app| {
             let h = app.handle().clone();
             let (i2, a2) = (idle.clone(), active);
-            app.manage(Controller::new(Real::default(), move |s| {
+            let h2 = h.clone();
+            let file = app.path().app_config_dir()?.join("settings.json");
+            let emit_state = move |s: &str| {
                 let _ = h.emit("mirror-state", s);
                 if let Some(t) = h.tray_by_id("main") {
                     let _ = t.set_icon(Some(if s == "streaming" {
@@ -235,7 +498,15 @@ pub fn run() {
                         i2.clone()
                     }));
                 }
-            }));
+            };
+            app.manage(C::with_settings(
+                Real::default(),
+                Some(file),
+                emit_state,
+                move |i| {
+                    let _ = h2.emit("mirror-info", i);
+                },
+            ));
             let quit = MenuItem::with_id(app, "quit", "Quit Lorikeet", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")
                 .icon(idle)
@@ -290,6 +561,9 @@ pub fn run() {
                 let w2 = w.clone();
                 w.on_window_event(move |e| {
                     if let WindowEvent::Focused(false) = e {
+                        if !w2.state::<C>().settings().auto_hide {
+                            return;
+                        }
                         *LAST_BLUR_HIDE.lock().unwrap_or_else(|p| p.into_inner()) =
                             Some(Instant::now());
                         let _ = w2.hide();

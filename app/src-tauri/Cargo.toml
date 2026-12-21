@@ -19,5 +19,7 @@ lorikeet-discovery = { path = "../../crates/lorikeet-discovery" }
 lorikeet-encode = { path = "../../crates/lorikeet-encode" }
 lorikeet-pairing = { path = "../../crates/lorikeet-pairing" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_System_Registry"] }

@@ -312,3 +312,70 @@ async fn pause_source_switch_and_source_end_keep_one_session() {
     assert_eq!(setups, 1, "{:?}", st.log);
     assert_eq!(st.decrypted_frames, st.video_frames);
 }
+
+/// The GUI's live switch with real capture: audio-only black, then the primary monitor on the
+/// encoder's device, in one session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs an interactive desktop session"]
+async fn switches_from_black_to_a_real_monitor() {
+    use lorikeet_capture::{Capturer, Target};
+    let f = FakeReceiver::start(FakeOptions::default()).await;
+    let encoder = Encoder::new(EncoderConfig {
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        bitrate_kbps: OPTS.bitrate_kbps,
+    })
+    .unwrap();
+    let dev = encoder.device().clone();
+    let (_keep, frames) = mpsc::channel(1);
+    let video = Video {
+        encoder,
+        first: Frame::black(&dev, 1920, 1080).unwrap(),
+        frames,
+    };
+    let (src_tx, sources) = mpsc::channel(1);
+    let live = Live {
+        controls: Default::default(),
+        sources,
+    };
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let driver = async {
+        let more = |n, t| f.wait_until(move |s| s.video_frames >= n, Duration::from_secs(t));
+        assert!(more(3, 10).await, "{:?}", f.stats());
+        let (cap, mut frames) =
+            Capturer::start_on(Target::Monitor(0), 30, true, Some(&dev)).unwrap();
+        let first = frames.recv().await.unwrap();
+        println!("monitor {}x{}", first.width, first.height);
+        let (taken, was_taken) = oneshot::channel();
+        let new = NewSource {
+            first,
+            frames,
+            taken,
+        };
+        assert!(src_tx.send(new).await.is_ok());
+        was_taken.await.unwrap();
+        let at = f.stats().video_frames;
+        assert!(more(at + 3, 6).await, "{:?}", f.stats());
+        stop_tx.send(()).unwrap();
+        drop(cap);
+    };
+    let stop = async {
+        let _ = stop_rx.await;
+    };
+    let (res, ()) = tokio::join!(
+        mirror_notify(
+            &f.receiver,
+            &f.credentials,
+            video,
+            None,
+            OPTS,
+            live,
+            stop,
+            || {}
+        ),
+        driver
+    );
+    assert!(res.is_ok(), "{res:?}");
+    assert_eq!(f.stats().decrypted_frames, f.stats().video_frames);
+}
