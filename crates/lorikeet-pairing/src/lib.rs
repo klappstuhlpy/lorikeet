@@ -11,7 +11,7 @@ pub use store::{decode_credentials, encode_credentials, may_replace, KeyringStor
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum PairError {
     #[error("wrong PIN")]
     BadPin,

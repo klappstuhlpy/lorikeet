@@ -1,0 +1,32 @@
+[package]
+name = "lorikeet-airplay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AirPlay screen-mirroring sender session (control, mirror and audio streams, timing)"
+
+[features]
+# Fake AirPlay receiver for integration tests (this crate's and the CLI's).
+testing = ["dep:ed25519-dalek", "dep:x25519-dalek"]
+
+[dependencies]
+lorikeet-discovery = { path = "../lorikeet-discovery" }
+lorikeet-fairplay = { path = "../lorikeet-fairplay" }
+lorikeet-pairing = { path = "../lorikeet-pairing" }
+lorikeet-wire = { path = "../lorikeet-wire" }
+aes = "0.8"
+chacha20poly1305 = "0.10"
+ctr = "0.9"
+hkdf = "0.12"
+plist = "1"
+rand = "0.8"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time", "macros"] }
+ed25519-dalek = { version = "2", optional = true }
+x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
+
+[dev-dependencies]
+aes = "0.8"
+chacha20poly1305 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

@@ -31,7 +31,7 @@ use rand::RngCore;
 use sha1::Sha1;
 use sha2::{Digest, Sha512};
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum FpError {
     #[error("FPLY record length {got}, want {want}")]
     Length { got: usize, want: usize },
