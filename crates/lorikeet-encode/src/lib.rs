@@ -62,13 +62,93 @@ pub struct Encoded {
 pub enum EncodeError {
     #[error("invalid encoder config: {0}")]
     InvalidConfig(&'static str),
+    /// The GPU was removed, reset or hung (driver update, TDR): recreate capture and encoder.
+    #[error("GPU device lost: {0}")]
+    DeviceLost(windows::core::Error),
+    /// The hardware encoder did not ask for input within [`ENCODER_WAIT`].
+    #[error("encoder did not respond in time")]
+    Timeout,
     #[error("windows error: {0}")]
-    Windows(#[from] windows::core::Error),
+    Windows(windows::core::Error),
+}
+
+impl From<windows::core::Error> for EncodeError {
+    fn from(e: windows::core::Error) -> Self {
+        use windows::Win32::Graphics::Dxgi::{
+            DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+        };
+        let lost = [
+            DXGI_ERROR_DEVICE_REMOVED,
+            DXGI_ERROR_DEVICE_RESET,
+            DXGI_ERROR_DEVICE_HUNG,
+        ];
+        if lost.contains(&e.code()) {
+            EncodeError::DeviceLost(e)
+        } else {
+            EncodeError::Windows(e)
+        }
+    }
 }
 
 /// How long `encode` waits for an asynchronous hardware MFT to hand back the frame it was
 /// just given. Anything later is returned by a subsequent call.
 const OUTPUT_WAIT: Duration = Duration::from_millis(40);
+/// Upper bound for waiting on an async MFT to request input; past it `encode` fails with
+/// [`EncodeError::Timeout`] instead of hanging on a wedged driver.
+pub const ENCODER_WAIT: Duration = Duration::from_millis(500);
+
+/// One poll of an async MFT's event queue.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// The awaited condition holds.
+    Done,
+    /// An event was handled; poll again right away.
+    Progress,
+    /// Nothing queued.
+    Idle,
+}
+
+/// Polls `step` (1 ms sleeps while idle) until it reports [`Step::Done`], an error, or
+/// `timeout` elapses ([`EncodeError::Timeout`]).
+// ponytail: 1 ms polling; an IMFAsyncCallback (BeginGetEvent) would avoid the spin.
+fn wait_for(
+    timeout: Duration,
+    mut step: impl FnMut() -> Result<Step, EncodeError>,
+) -> Result<(), EncodeError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match step()? {
+            Step::Done => return Ok(()),
+            Step::Progress => continue,
+            Step::Idle if Instant::now() >= deadline => return Err(EncodeError::Timeout),
+            Step::Idle => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+}
+
+/// What an async MFT event means for us; `MEError` (and any failed event status) is an error.
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    NeedInput,
+    HaveOutput,
+    Other,
+}
+
+fn classify(ty: MF_EVENT_TYPE, status: windows::core::HRESULT) -> Result<Event, EncodeError> {
+    if ty == MEError || status.is_err() {
+        let code = if status.is_err() {
+            status
+        } else {
+            windows::Win32::Foundation::E_FAIL
+        };
+        return Err(windows::core::Error::from(code).into());
+    }
+    Ok(match ty {
+        t if t == METransformNeedInput => Event::NeedInput,
+        t if t == METransformHaveOutput => Event::HaveOutput,
+        _ => Event::Other,
+    })
+}
 
 struct Mft {
     transform: IMFTransform,
@@ -254,7 +334,9 @@ impl Encoder {
     }
 
     /// AVCDecoderConfigurationRecord (starts with 0x01) for the current SPS/PPS; empty until
-    /// they are known (at the latest after the first keyframe).
+    /// they are known (at the latest after the first keyframe). The SPS/PPS are refreshed from
+    /// every IDR, so callers should compare this after each keyframe and re-send the codec
+    /// configuration when it changed.
     pub fn avcc_config(&self) -> Vec<u8> {
         avcc_record(&self.sps, &self.pps)
     }
@@ -271,23 +353,23 @@ impl Encoder {
 
         let mut out = Vec::new();
         if let Some(events) = self.mft.events.clone() {
-            while self.need_input == 0 {
-                self.pump(&events, true, &mut out)?;
-            }
+            wait_for(ENCODER_WAIT, || {
+                if self.need_input > 0 {
+                    return Ok(Step::Done);
+                }
+                self.pump(&events, &mut out)
+            })?;
             self.process_input(&sample)?;
             self.need_input -= 1;
+            // Give the MFT a moment to return this frame; drain everything already queued.
             let before = out.len();
-            let deadline = Instant::now() + OUTPUT_WAIT;
-            // ponytail: 1 ms polling for the async MFT's output; an IMFAsyncCallback
-            // (BeginGetEvent) would avoid the spin if it ever shows up in profiles.
-            loop {
-                if self.pump(&events, false, &mut out)? {
-                    continue;
-                }
-                if out.len() > before || Instant::now() >= deadline {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(1));
+            let r = wait_for(OUTPUT_WAIT, || match self.pump(&events, &mut out)? {
+                Step::Idle if out.len() > before => Ok(Step::Done),
+                s => Ok(s),
+            });
+            match r {
+                Ok(()) | Err(EncodeError::Timeout) => {} // late output comes with the next call
+                Err(e) => return Err(e),
             }
         } else {
             self.process_input(&sample)?;
@@ -308,7 +390,7 @@ impl Encoder {
             set_codec(
                 c,
                 &CODECAPI_AVEncCommonMeanBitRate,
-                var_u32(kbps.max(1) * 1000),
+                var_u32(kbps.max(1).saturating_mul(1000)),
             );
         }
     }
@@ -324,33 +406,28 @@ impl Encoder {
         Ok(())
     }
 
-    /// Handles one event of an async MFT. Returns false if none was queued (`wait == false`).
+    /// Handles at most one queued event of an async MFT, never blocking.
     fn pump(
         &mut self,
         events: &IMFMediaEventGenerator,
-        wait: bool,
         out: &mut Vec<Encoded>,
-    ) -> Result<bool, EncodeError> {
-        let flags = if wait {
-            MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
-        } else {
-            MF_EVENT_FLAG_NO_WAIT
-        };
+    ) -> Result<Step, EncodeError> {
         // SAFETY: plain COM call.
-        let ev = match unsafe { events.GetEvent(flags) } {
+        let ev = match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
             Ok(ev) => ev,
-            Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(false),
+            Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(Step::Idle),
             Err(e) => return Err(e.into()),
         };
-        // SAFETY: plain COM call.
-        match MF_EVENT_TYPE(unsafe { ev.GetType() }? as i32) {
-            e if e == METransformNeedInput => self.need_input += 1,
-            e if e == METransformHaveOutput => {
+        // SAFETY: plain COM calls.
+        let (ty, status) = unsafe { (ev.GetType()?, ev.GetStatus()?) };
+        match classify(MF_EVENT_TYPE(ty as i32), status)? {
+            Event::NeedInput => self.need_input += 1,
+            Event::HaveOutput => {
                 self.pull(out)?;
             }
-            _ => {}
+            Event::Other => {}
         }
-        Ok(true)
+        Ok(Step::Progress)
     }
 
     /// One `ProcessOutput`. Returns false when the MFT needs more input.
@@ -789,7 +866,7 @@ fn configure(
         set_codec(
             c,
             &CODECAPI_AVEncCommonMeanBitRate,
-            var_u32(cfg.bitrate_kbps * 1000),
+            var_u32(cfg.bitrate_kbps.saturating_mul(1000)),
         );
         set_codec(c, &CODECAPI_AVLowLatencyMode, var_true());
         set_codec(c, &CODECAPI_AVEncMPVDefaultBPictureCount, var_u32(0));
@@ -814,7 +891,7 @@ fn configure(
             Ok(ty)
         };
         let out = video(&MFVideoFormat_H264)?;
-        out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_kbps * 1000)?;
+        out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_kbps.saturating_mul(1000))?;
         out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
         t.SetOutputType(out_id, &out, 0)?;
         t.SetInputType(in_id, &video(&MFVideoFormat_NV12)?, 0)?;
@@ -1000,6 +1077,76 @@ mod tests {
             frame_nals(&[0, 0, 1, 0x41, 7]),
             (vec![0, 0, 0, 2, 0x41, 7], false)
         );
+    }
+
+    #[test]
+    fn wait_for_times_out_when_idle() {
+        let start = Instant::now();
+        let r = wait_for(Duration::from_millis(30), || Ok(Step::Idle));
+        assert!(matches!(r, Err(EncodeError::Timeout)));
+        let took = start.elapsed();
+        assert!(
+            took >= Duration::from_millis(30) && took < Duration::from_secs(2),
+            "{took:?}"
+        );
+    }
+
+    #[test]
+    fn wait_for_returns_done_and_keeps_polling_on_progress() {
+        let mut n = 0;
+        let r = wait_for(Duration::from_millis(10), || {
+            n += 1;
+            Ok(if n < 5 { Step::Progress } else { Step::Done })
+        });
+        assert!(r.is_ok());
+        assert_eq!(n, 5);
+    }
+
+    #[test]
+    fn mf_error_event_surfaces_as_error_not_hang() {
+        use windows::Win32::Foundation::{E_FAIL, S_OK};
+        use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+        // Injected MEError carrying device-removed: wait_for returns it immediately.
+        let start = Instant::now();
+        let r = wait_for(Duration::from_secs(10), || {
+            classify(MEError, DXGI_ERROR_DEVICE_REMOVED).map(|_| Step::Progress)
+        });
+        assert!(matches!(r, Err(EncodeError::DeviceLost(_))), "{r:?}");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        // MEError with a success status is still an error.
+        assert!(
+            matches!(classify(MEError, S_OK), Err(EncodeError::Windows(e)) if e.code() == E_FAIL)
+        );
+        // Failed status on any event is an error; normal events classify.
+        assert!(classify(METransformNeedInput, E_FAIL).is_err());
+        assert_eq!(
+            classify(METransformNeedInput, S_OK).unwrap(),
+            Event::NeedInput
+        );
+        assert_eq!(
+            classify(METransformHaveOutput, S_OK).unwrap(),
+            Event::HaveOutput
+        );
+        assert_eq!(
+            classify(METransformDrainComplete, S_OK).unwrap(),
+            Event::Other
+        );
+    }
+
+    #[test]
+    fn device_lost_hresults_map_to_device_lost() {
+        use windows::Win32::Foundation::E_FAIL;
+        use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_RESET};
+        for h in [DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG] {
+            assert!(matches!(
+                EncodeError::from(windows::core::Error::from(h)),
+                EncodeError::DeviceLost(_)
+            ));
+        }
+        assert!(matches!(
+            EncodeError::from(windows::core::Error::from(E_FAIL)),
+            EncodeError::Windows(_)
+        ));
     }
 
     #[test]
