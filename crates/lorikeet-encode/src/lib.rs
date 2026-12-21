@@ -17,7 +17,8 @@
 //!   absolute QPC time). A frame whose pts does not advance (a repeated frame) is stamped one
 //!   frame interval after the previous one.
 //! * Frame sizes: the encode size is the configured size rounded down to even
-//!   ([`Encoder::encode_size`]); frames of any other size are scaled to it (stretched).
+//!   ([`Encoder::encode_size`]); frames of any other size are scaled to it, keeping their
+//!   aspect ratio on a black background.
 //! * Threading: [`Encoder::new`] / [`Encoder::with_device`] initialise COM as MTA on the
 //!   calling thread if it has no apartment yet (an existing STA is left alone) and never
 //!   uninitialise it. Media Foundation is started once per process and never shut down.
@@ -30,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use lorikeet_capture::Frame;
 use windows::core::{Interface, GUID, PWSTR};
-use windows::Win32::Foundation::VARIANT_TRUE;
+use windows::Win32::Foundation::{RECT, VARIANT_TRUE};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC};
@@ -674,6 +675,26 @@ impl Encoder {
             };
             vc.VideoProcessorSetStreamColorSpace(&processor, 0, &rgb_full);
             vc.VideoProcessorSetOutputColorSpace(&processor, &bt709_limited);
+            let (x, y, w, h) = letterbox(input, self.size);
+            let dest = RECT {
+                left: x as i32,
+                top: y as i32,
+                right: (x + w) as i32,
+                bottom: (y + h) as i32,
+            };
+            vc.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest));
+            // Given as YCbCr: an RGB colour came out as luma 0 instead of 16 (NVIDIA).
+            let black = D3D11_VIDEO_COLOR {
+                Anonymous: D3D11_VIDEO_COLOR_0 {
+                    YCbCr: D3D11_VIDEO_COLOR_YCbCrA {
+                        Y: 16.0 / 255.0,
+                        Cb: 128.0 / 255.0,
+                        Cr: 128.0 / 255.0,
+                        A: 1.0,
+                    },
+                },
+            };
+            vc.VideoProcessorSetOutputBackgroundColor(&processor, true, &black);
             Ok(VideoProcessor {
                 input,
                 enumerator,
@@ -733,6 +754,23 @@ impl Drop for Encoder {
             let _ = unsafe { a.ShutdownObject() };
         }
     }
+}
+
+/// Where an `input`-sized picture goes in an `out`-sized one: centred, aspect ratio kept,
+/// as `(x, y, w, h)` on even coordinates (NV12). Gaps of a few pixels (rounding) are filled.
+fn letterbox(input: (u32, u32), out: (u32, u32)) -> (u32, u32, u32, u32) {
+    let (iw, ih) = (u64::from(input.0.max(1)), u64::from(input.1.max(1)));
+    let (ow, oh) = (u64::from(out.0), u64::from(out.1));
+    let fit = |v: u64, max: u64| match (v & !1).max(2) {
+        v if v + 8 >= max => max as u32,
+        v => v as u32,
+    };
+    let (w, h) = if iw * oh > ow * ih {
+        (out.0, fit(ih * ow / iw, oh))
+    } else {
+        (fit(iw * oh / ih, ow), out.1)
+    };
+    (((out.0 - w) / 2) & !1, ((out.1 - h) / 2) & !1, w, h)
 }
 
 fn init() -> Result<(), EncodeError> {
@@ -1090,6 +1128,63 @@ pub fn avcc_record(sps: &[u8], pps: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A white square in a 16:9 picture: white in the middle, black (Y 16, neutral chroma) bars.
+    #[test]
+    fn other_aspect_ratio_gets_black_bars() {
+        let cfg = EncoderConfig {
+            width: 640,
+            height: 360,
+            fps: 30,
+            bitrate_kbps: 1000,
+        };
+        let Ok(mut enc) = Encoder::new(cfg) else {
+            eprintln!("SKIPPED: no D3D11 H.264 encoder");
+            return;
+        };
+        let mut f = Frame::black(enc.device(), 200, 200).unwrap();
+        let mut rtv = None;
+        // SAFETY: the texture is a render target on the encoder's device.
+        unsafe {
+            enc.device
+                .CreateRenderTargetView(&f.texture, None, Some(&mut rtv))
+                .unwrap();
+            enc.context
+                .ClearRenderTargetView(rtv.as_ref().unwrap(), &[1.0; 4]);
+        }
+        f.pts = Duration::ZERO;
+        let nv12 = enc.convert_nv12(&f).unwrap();
+        let buf = enc.read_back(&nv12).unwrap();
+        let mut p = std::ptr::null_mut();
+        // SAFETY: tightly packed 640x360 NV12, copied while locked.
+        let px = unsafe {
+            buf.Lock(&mut p, None, None).unwrap();
+            let v = std::slice::from_raw_parts(p, 640 * 360 * 3 / 2).to_vec();
+            buf.Unlock().unwrap();
+            v
+        };
+        let luma = |x: usize, y: usize| px[y * 640 + x];
+        assert!(luma(320, 180) > 225, "centre {}", luma(320, 180));
+        let chroma = |x: usize| &px[640 * 360 + 90 * 640 + x..][..2];
+        eprintln!("{} {:?} {:?}", luma(20, 180), chroma(20), chroma(320));
+        for x in [20, 120, 520, 620] {
+            assert!((14..=18).contains(&luma(x, 180)), "x {x}: {}", luma(x, 180));
+        }
+        for c in [chroma(20), chroma(320)].concat() {
+            assert!((126..=130).contains(&c), "chroma {c}");
+        }
+    }
+
+    #[test]
+    fn letterbox_keeps_aspect_and_ignores_rounding() {
+        let out = (1920, 1080);
+        assert_eq!(letterbox((2560, 1440), out), (0, 0, 1920, 1080));
+        assert_eq!(letterbox((1000, 1000), out), (420, 0, 1080, 1080));
+        assert_eq!(letterbox((3440, 1440), out), (0, 138, 1920, 802));
+        assert_eq!(letterbox((3440, 1440), (1920, 802)), (0, 0, 1920, 802));
+        assert_eq!(letterbox((1, 5000), out), (958, 0, 2, 1080));
+        assert_eq!(letterbox((0, 0), out).3, 1080);
+    }
 
     #[test]
     fn annexb_to_avcc_handles_3_and_4_byte_start_codes() {
