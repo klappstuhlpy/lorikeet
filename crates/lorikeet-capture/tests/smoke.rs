@@ -200,6 +200,7 @@ async fn window_closed_ends_stream() {
         ended.is_ok(),
         "channel did not close after the window was destroyed"
     );
+    assert!(cap.last_error().is_none(), "item closing is not a failure");
     cap.stop();
 }
 

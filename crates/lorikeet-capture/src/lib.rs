@@ -31,7 +31,9 @@ use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
@@ -62,10 +64,13 @@ pub struct Frame {
     pub pts: Duration,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum CaptureError {
     #[error("Windows.Graphics.Capture is not supported on this system")]
     Unsupported,
+    /// The GPU device was removed or reset (driver update, TDR); restart the capture.
+    #[error("GPU device lost: {0}")]
+    DeviceLost(windows::core::Error),
     #[error("no monitor with index {0}")]
     NoSuchMonitor(usize),
     #[error("windows error: {0}")]
@@ -165,6 +170,26 @@ struct Shared {
     size: SizeInt32,
     limiter: FrameLimiter,
     last_pts: Option<Duration>,
+    error: Option<CaptureError>,
+}
+
+impl Shared {
+    /// Frame handling failed: close the channel (receiver sees `None`) and keep the reason
+    /// for [`Capturer::last_error`]. No-op once the stream has already ended.
+    fn fail(&mut self, e: windows::core::Error) {
+        if self.tx.take().is_some() {
+            let lost = [
+                DXGI_ERROR_DEVICE_REMOVED,
+                DXGI_ERROR_DEVICE_RESET,
+                DXGI_ERROR_DEVICE_HUNG,
+            ];
+            self.error = Some(if lost.contains(&e.code()) {
+                CaptureError::DeviceLost(e)
+            } else {
+                CaptureError::Windows(e)
+            });
+        }
+    }
 }
 
 /// A running capture. Dropping it (or calling [`Capturer::stop`]) ends the capture.
@@ -250,6 +275,7 @@ impl Capturer {
             size,
             limiter: FrameLimiter::new(fps),
             last_pts: None,
+            error: None,
         }));
 
         let arrived_token = {
@@ -264,7 +290,13 @@ impl Capturer {
                         let Some(pool) = pool.as_ref() else {
                             return Ok(());
                         };
-                        on_frame(pool, &rt_device, &device, &context, &shared)
+                        // WinRT discards handler errors, so end the stream visibly instead.
+                        if let Err(e) = on_frame(pool, &rt_device, &device, &context, &shared) {
+                            if let Ok(mut s) = shared.lock() {
+                                s.fail(e);
+                            }
+                        }
+                        Ok(())
                     },
                 ),
             )?
@@ -328,6 +360,12 @@ impl Capturer {
 
     /// Ends the capture; the frame channel closes.
     pub fn stop(self) {}
+
+    /// Why the frame stream ended early, if it ended because frame handling failed.
+    /// `None` while running, after `stop`, or when the capture item simply went away.
+    pub fn last_error(&self) -> Option<CaptureError> {
+        self.shared.lock().ok()?.error.clone()
+    }
 }
 
 impl Drop for Capturer {
@@ -412,6 +450,50 @@ fn on_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::E_FAIL;
+
+    fn shared() -> (Shared, mpsc::Receiver<Frame>) {
+        let (tx, rx) = mpsc::channel(1);
+        let s = Shared {
+            tx: Some(tx),
+            size: SizeInt32::default(),
+            limiter: FrameLimiter::new(30),
+            last_pts: None,
+            error: None,
+        };
+        (s, rx)
+    }
+
+    #[test]
+    fn failure_closes_channel_and_records_device_lost() {
+        let (mut s, mut rx) = shared();
+        s.fail(DXGI_ERROR_DEVICE_REMOVED.into());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert!(matches!(s.error, Some(CaptureError::DeviceLost(_))));
+    }
+
+    #[test]
+    fn other_failure_is_windows_error_and_first_reason_wins() {
+        let (mut s, mut rx) = shared();
+        s.fail(E_FAIL.into());
+        s.fail(DXGI_ERROR_DEVICE_REMOVED.into()); // after the stream ended: ignored
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert!(matches!(&s.error, Some(CaptureError::Windows(e)) if e.code() == E_FAIL));
+    }
+
+    #[test]
+    fn failure_after_stop_records_nothing() {
+        let (mut s, _rx) = shared();
+        s.tx = None; // stop() / item closed
+        s.fail(E_FAIL.into());
+        assert!(s.error.is_none());
+    }
 
     fn ms(v: f64) -> Duration {
         Duration::from_secs_f64(v / 1000.0)
