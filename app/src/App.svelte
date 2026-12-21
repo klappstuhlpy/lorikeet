@@ -2,6 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
+  import logo from "./logo.png";
 
   type Receiver = { id: string; name: string; model: string; paired: boolean };
 
@@ -46,6 +47,7 @@
 
 <main>
   <header>
+    <img class="logo" src={logo} alt="" width="20" height="20" />
     <span class="dot" class:live={state === "streaming"} class:wait={state === "connecting"}></span>
     <h1>
       {#if state === "streaming"}Mirroring to {current?.name}
@@ -95,6 +97,7 @@
   main { display: flex; flex-direction: column; height: 100vh; padding: 14px; gap: 10px; }
   header { display: flex; align-items: center; gap: 10px; min-height: 32px; }
   h1 { flex: 1; margin: 0; font-size: 15px; font-weight: 600; }
+  .logo { border-radius: 4px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); }
   .dot.wait { background: var(--blue); opacity: .6; }
   .dot.live { background: var(--blue); box-shadow: 0 0 0 0 var(--blue); animation: pulse 2s ease-out infinite; }
