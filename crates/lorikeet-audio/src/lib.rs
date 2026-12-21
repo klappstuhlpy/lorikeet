@@ -4,6 +4,8 @@
 use std::time::Duration;
 
 mod alac;
+mod downmix;
+pub use downmix::downmix_to_stereo;
 mod resample;
 
 pub use resample::Resampler;

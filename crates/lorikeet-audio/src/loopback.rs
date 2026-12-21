@@ -19,7 +19,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-use crate::{AudioError, PcmChunk, Resampler, SAMPLE_RATE};
+use crate::{downmix_to_stereo, AudioError, PcmChunk, Resampler, SAMPLE_RATE};
 
 fn dev<E: std::fmt::Display>(what: &'static str) -> impl FnOnce(E) -> AudioError {
     move |e| AudioError::Device(format!("{what}: {e}"))
@@ -36,6 +36,7 @@ struct Format {
     rate: u32,
     channels: usize,
     kind: Sample,
+    mask: u32,
 }
 
 /// Capture the system output mix as 44.1 kHz stereo i16 chunks.
@@ -127,9 +128,11 @@ unsafe fn parse_format(p: *const WAVEFORMATEX) -> Result<Format, AudioError> {
     let f = unsafe { p.read_unaligned() };
     let (tag, bits, channels, rate) =
         (f.wFormatTag, f.wBitsPerSample, f.nChannels as usize, f.nSamplesPerSec);
+    let mut mask = 0u32;
     let tag = if tag == 0xFFFE {
         // SAFETY: WAVE_FORMAT_EXTENSIBLE guarantees the larger struct.
         let e = unsafe { (p as *const WAVEFORMATEXTENSIBLE).read_unaligned() };
+        mask = e.dwChannelMask;
         e.SubFormat.data1 as u16 // 1 = PCM, 3 = IEEE float
     } else {
         tag
@@ -142,30 +145,25 @@ unsafe fn parse_format(p: *const WAVEFORMATEX) -> Result<Format, AudioError> {
     if channels == 0 || rate == 0 {
         return Err(AudioError::Device("bad mix format".into()));
     }
-    Ok(Format { rate, channels, kind })
+    Ok(Format { rate, channels, kind, mask })
 }
 
-/// Interleaved device frames -> stereo f32 (extra channels dropped, mono duplicated).
+/// Interleaved device frames -> stereo f32 (see `downmix_to_stereo`).
 fn to_stereo(raw: *const u8, frames: usize, fmt: Format, silent: bool) -> Vec<f32> {
-    let mut out = Vec::with_capacity(frames * 2);
     if silent {
-        out.resize(frames * 2, 0.0);
-        return out;
+        return vec![0.0; frames * 2];
     }
-    let get = |i: usize| -> f32 {
-        // SAFETY (callers): `raw` points to frames*channels valid samples from GetBuffer.
-        match fmt.kind {
-            Sample::F32 => unsafe { (raw as *const f32).add(i).read_unaligned() },
-            Sample::I16 => f32::from(unsafe { (raw as *const i16).add(i).read_unaligned() }) / 32768.0,
-        }
-    };
-    for f in 0..frames {
-        let l = get(f * fmt.channels);
-        let r = if fmt.channels > 1 { get(f * fmt.channels + 1) } else { l };
-        out.push(l);
-        out.push(r);
-    }
-    out
+    let n = frames * fmt.channels;
+    let all: Vec<f32> = (0..n)
+        .map(|i| {
+            // SAFETY: `raw` points to frames*channels valid samples from GetBuffer.
+            match fmt.kind {
+                Sample::F32 => unsafe { (raw as *const f32).add(i).read_unaligned() },
+                Sample::I16 => f32::from(unsafe { (raw as *const i16).add(i).read_unaligned() }) / 32768.0,
+            }
+        })
+        .collect();
+    downmix_to_stereo(&all, fmt.channels, fmt.mask)
 }
 
 unsafe fn pump(
