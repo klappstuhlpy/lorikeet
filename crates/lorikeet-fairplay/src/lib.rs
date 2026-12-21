@@ -141,7 +141,26 @@ fn wrapping_cipher(p: &Phase2) -> Aes128 {
     Aes128::new(&fpsap::wrapping_key(&p.remote_sap, &sender_sap).into())
 }
 
+/// Checks the receiver's m4 (32 bytes) echoes the 20-byte tail of our m3.
+pub fn fp_confirm_m4(_s: &FpSession, m3: &[u8], m4: &[u8]) -> Result<(), FpError> {
+    check_record(m4, 4, 20)?;
+    if m3.len() != 164 {
+        return Err(FpError::Length {
+            got: m3.len(),
+            want: 164,
+        });
+    }
+    if m4[12..] != m3[144..] {
+        return Err(FpError::Header);
+    }
+    Ok(())
+}
+
 /// Recovers the raw 16-byte stream key from a 72-byte ekey record.
+///
+/// The result is **unauthenticated**: the ekey HMAC (bytes 36..56) is not
+/// checked, so a tampered ekey yields a wrong key rather than an error.
+/// Key material (SAPs, raw keys) is not zeroized on drop.
 pub fn decrypt_stream_key(s: &FpSession, ekey: &[u8]) -> Result<[u8; 16], FpError> {
     let p = phase2(s)?;
     if ekey.len() != 72 {

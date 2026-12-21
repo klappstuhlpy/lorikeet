@@ -164,10 +164,31 @@ fn key_decrypt_vector_through_public_api() {
 }
 
 #[test]
+fn confirm_m4() {
+    let (s, m3) = session_for(M3_MAC);
+    let mut m4 = unhex("46504c590301040000000014");
+    m4.extend_from_slice(&m3[144..]);
+    assert_eq!(fp_confirm_m4(&s, &m3, &m4), Ok(()));
+    let mut bad = m4.clone();
+    bad[31] ^= 1;
+    assert!(fp_confirm_m4(&s, &m3, &bad).is_err());
+    for len in [0, 12, 31, 33] {
+        let mut v = m4.clone();
+        v.resize(len, 0);
+        assert!(fp_confirm_m4(&s, &m3, &v).is_err(), "m4 len {len}");
+    }
+    for len in [0, 144, 163, 165] {
+        let mut v = m3.clone();
+        v.resize(len, 0);
+        assert!(fp_confirm_m4(&s, &v, &m4).is_err(), "m3 len {len}");
+    }
+}
+
+#[test]
 fn phase2_reproduces_upstream_m3_body() {
     // Header, mode, label and encrypted SAP match byte for byte. The 20-byte
-    // tail came from other sender implementations and is not compared;
-    // exchange_golden_vectors pins the tail algorithm instead.
+    // tail differs from these captures; it is unverified until a live Apple TV
+    // run. exchange_golden_vectors pins the ported tail algorithm instead.
     for m3 in [M3_MAC, M3_DECRYPT] {
         assert_eq!(hex(&session_for(m3).1[..144]), m3[..288]);
     }
