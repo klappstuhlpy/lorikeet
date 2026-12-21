@@ -63,7 +63,7 @@ async fn connect_runs_pair_verify_fairplay_setup_record_in_order() {
 
 #[tokio::test]
 async fn legacy_receiver_gets_aes_ctr_video_and_late_record() {
-    let f = FakeReceiver::start(FakeOptions { core_utils: false }).await;
+    let f = FakeReceiver::start(FakeOptions { core_utils: false, ..FakeOptions::default() }).await;
     let mut s = Session::connect(&f.receiver, &f.credentials, V).await.unwrap();
     assert_eq!(handshake(&f)[4..], ["SETUP session", "SETUP audio", "SETUP video", "RECORD"]);
     s.send_codec_config(&AVCC).await.unwrap();
@@ -137,4 +137,39 @@ async fn pairing_retries_with_hkp3_and_saves_nothing_on_failure() {
     let hkps: Vec<String> = f.stats().log.into_iter().filter(|l| l.contains("/pair-setup")).collect();
     assert_eq!(hkps, ["POST /pair-setup hkp=5 pd=-", "POST /pair-setup hkp=3 pd=-"]);
     assert!(store.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_connect_stops_the_timing_responder() {
+    let f = FakeReceiver::start(FakeOptions { reject_setup: true, ..FakeOptions::default() }).await;
+    let e = Session::connect(&f.receiver, &f.credentials, V).await.err().unwrap();
+    assert!(matches!(e, AirPlayError::Status { status: 403, .. }), "{e:?}");
+    let port = f.stats().sender_timing_port;
+    assert_ne!(port, 0);
+    tokio::time::sleep(Duration::from_millis(100)).await; // let the aborts land
+    let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut req = [0u8; 32];
+    req[..2].copy_from_slice(&[0x80, 0xd2]);
+    let _ = probe.send_to(&req, ("127.0.0.1", port)).await;
+    let mut buf = [0u8; 64];
+    let answer = tokio::time::timeout(Duration::from_millis(300), probe.recv_from(&mut buf)).await;
+    assert!(!matches!(answer, Ok(Ok(_))), "timing responder still answering after a failed connect");
+}
+
+#[tokio::test]
+async fn final_pairing_errors_do_not_ask_for_a_second_pin() {
+    for code in [4u8, 5, 7] {
+        let f = FakeReceiver::start(FakeOptions { pair_setup_error: code, ..FakeOptions::default() }).await;
+        let store = MemStore::default();
+        let mut asked = 0;
+        let e = pair(&f.receiver, "c", || {
+            asked += 1;
+            async { Some("1234".to_string()) }
+        }, &store)
+        .await
+        .unwrap_err();
+        assert_eq!(e, AirPlayError::Pairing(PairError::Rejected(code)));
+        assert_eq!(asked, 1, "code {code}");
+        assert!(store.0.lock().unwrap().is_empty());
+    }
 }

@@ -232,9 +232,16 @@ impl Transport for PairTransport<'_> {
         match r.status {
             200 => Ok(r.body),
             453 if path == "/pair-pin-start" => Ok(Vec::new()),
-            s => Err(PairError::Transport(format!("{path}: HTTP {s}"))),
+            s => Err(PairError::Transport(format!("{path}: {HTTP_MARK}{s}"))),
         }
     }
+}
+
+const HTTP_MARK: &str = "HTTP status ";
+
+/// The status code of a `PairTransport` HTTP error (other transport errors give `None`).
+pub(crate) fn http_status(msg: &str) -> Option<u16> {
+    msg.rsplit_once(HTTP_MARK)?.1.parse().ok()
 }
 
 pub(crate) fn client_name() -> &'static str {

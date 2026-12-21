@@ -159,10 +159,23 @@ where
     Err(last)
 }
 
-/// The receiver refused the request itself (HTTP error or HAP "unknown/unavailable"), as
-/// opposed to a wrong PIN, back-off or failed authentication.
+/// The receiver refused this pairing type: an HTTP 4xx, or HAP error 1 (unknown) or 6
+/// (unavailable). Wrong PIN, back-off, MaxPeers/MaxTries/Busy, timeouts and 5xx are final, so
+/// the user is not asked for a second PIN.
 fn hkp_rejected(e: &PairError) -> bool {
-    matches!(e, PairError::Rejected(_) | PairError::Transport(_))
+    match e {
+        PairError::Rejected(c) => matches!(c, 1 | 6),
+        PairError::Transport(m) => crate::control::http_status(m).is_some_and(|s| (400..500).contains(&s)),
+        _ => false,
+    }
+}
+
+/// A UDP send can report an earlier ICMP port-unreachable (Windows); that is not fatal.
+fn ignore_reset(e: std::io::Error) -> Result<usize, AirPlayError> {
+    match e.kind() {
+        std::io::ErrorKind::ConnectionReset => Ok(0),
+        _ => Err(io_err(e)),
+    }
 }
 
 async fn verified_control(r: &Receiver, c: &Credentials) -> Result<(Control, SessionKeys), AirPlayError> {
@@ -324,11 +337,11 @@ struct Learned {
 }
 
 impl Learned {
-    fn observe(&mut self, d: &Dictionary, peer: IpAddr, timing: &Arc<UdpSocket>, tasks: &mut Vec<JoinHandle<()>>) {
+    fn observe(&mut self, d: &Dictionary, peer: IpAddr, timing: &Arc<UdpSocket>, tasks: &mut Tasks) {
         let tp = port_at(d, "timingPort");
         if tp > 0 && !self.timing_probed {
             self.timing_probed = true;
-            tasks.push(timing::spawn_probes(timing.clone(), SocketAddr::new(peer, tp)));
+            tasks.0.push(timing::spawn_probes(timing.clone(), SocketAddr::new(peer, tp)));
         }
         if self.event_port == 0 {
             self.event_port = port_at(d, "eventPort");
@@ -467,10 +480,10 @@ impl Session {
             sync[4..8].copy_from_slice(&rtp.wrapping_sub(AUDIO_LATENCY_SAMPLES).to_be_bytes());
             sync[8..16].copy_from_slice(&ntp_at(boot).to_be_bytes());
             sync[16..20].copy_from_slice(&rtp.to_be_bytes());
-            a.ctl.send_to(&sync, a.ctl_to).await.map_err(io_err)?;
+            a.ctl.send_to(&sync, a.ctl_to).await.or_else(ignore_reset)?;
             a.last_sync = Some(Instant::now());
         }
-        a.data.send_to(&pkt, a.data_to).await.map_err(io_err)?;
+        a.data.send_to(&pkt, a.data_to).await.or_else(ignore_reset)?;
         Ok(())
     }
 
@@ -501,7 +514,7 @@ struct Built {
     cipher: StreamCipher,
     video: VideoParams,
     audio: Option<Audio>,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: Tasks,
 }
 
 impl Built {
@@ -515,7 +528,7 @@ impl Built {
         let video_started = Arc::new(AtomicBool::new(false));
         // The receiver sends nothing useful on the data channel; EOF or reset means it left.
         let st = state.clone();
-        tasks.push(tokio::spawn(async move {
+        tasks.0.push(tokio::spawn(async move {
             let mut buf = [0u8; 4096];
             let why = loop {
                 match rd.read(&mut buf).await {
@@ -527,7 +540,7 @@ impl Built {
             fail(&st, AirPlayError::Disconnected(why));
         }));
         let (st, wr, started) = (state.clone(), data.clone(), video_started.clone());
-        tasks.push(tokio::spawn(async move {
+        tasks.0.push(tokio::spawn(async move {
             let mut tick = tokio::time::interval(HEARTBEAT_EVERY);
             loop {
                 tick.tick().await;
@@ -542,7 +555,7 @@ impl Built {
             }
         }));
         let (st, c) = (state.clone(), ctl.clone());
-        tasks.push(tokio::spawn(async move {
+        tasks.0.push(tokio::spawn(async move {
             let mut tick = tokio::time::interval(FEEDBACK_EVERY);
             loop {
                 tick.tick().await;
@@ -552,7 +565,7 @@ impl Built {
                 }
             }
         }));
-        Session { ctl, uri, data, cipher, video, clock: Rebase::default(), video_started, audio, state, _tasks: Tasks(tasks) }
+        Session { ctl, uri, data, cipher, video, clock: Rebase::default(), video_started, audio, state, _tasks: tasks }
     }
 }
 
@@ -596,13 +609,14 @@ async fn build_inner(
     accepted: &mut bool,
 ) -> Result<Built, AirPlayError> {
     let peer = ctl.peer()?.ip();
-    let mut tasks = Vec::new();
+    // Tasks aborts on drop, so every early return below also stops what was started.
+    let mut tasks = Tasks(Vec::new());
     let [timing_sock, actl, adata]: [UdpSocket; 3] = timing::consecutive_udp(ctl.local_ip()?, 3)
         .map_err(io_err)?
         .try_into()
         .map_err(|_| AirPlayError::Io("UDP allocation".into()))?;
     let timing_sock = Arc::new(timing_sock);
-    tasks.push(timing::spawn_responder(timing_sock.clone()));
+    tasks.0.push(timing::spawn_responder(timing_sock.clone()));
     let timing_port = timing_sock.local_addr().map_err(io_err)?.port();
     p.session.insert("timingPort".into(), uint(timing_port.into()));
     let mut learned = Learned { record_pending: true, ..Learned::default() };
@@ -689,7 +703,7 @@ async fn build_inner(
         }
     }
     if learned.event_port > 0 {
-        tasks.push(spawn_events(SocketAddr::new(peer, learned.event_port), &keys.shared));
+        tasks.0.push(spawn_events(SocketAddr::new(peer, learned.event_port), &keys.shared));
     }
 
     let cipher = if p.core_utils {
@@ -746,6 +760,26 @@ mod tests {
         assert_eq!(audio_ports(&legacy), (7001, 7002));
         legacy.insert("dataPort".into(), uint(70_000)); // out of range -> 0
         assert_eq!(audio_ports(&legacy).0, 0);
+    }
+
+    #[test]
+    fn only_pairing_type_refusals_retry_with_hkp3() {
+        let t = |m: &str| PairError::Transport(m.into());
+        assert!(hkp_rejected(&PairError::Rejected(1)));
+        assert!(hkp_rejected(&PairError::Rejected(6)));
+        assert!(hkp_rejected(&t("/pair-setup: HTTP status 470")));
+        for no in [
+            PairError::Rejected(4), // MaxPeers
+            PairError::Rejected(5), // MaxTries
+            PairError::Rejected(7), // Busy
+            PairError::BadPin,
+            PairError::Backoff { retry_after_secs: 30 },
+            t("/pair-setup: HTTP status 500"),
+            t("POST /pair-setup: no answer within 5s"),
+            t("receiver disconnected: connection closed"),
+        ] {
+            assert!(!hkp_rejected(&no), "{no:?}");
+        }
     }
 
     #[test]

@@ -39,11 +39,15 @@ pub struct FakeOptions {
     /// Advertise CoreUtils pairing (ChaCha media, RECORD before media SETUP) like a tvOS 17+
     /// Apple TV; `false` behaves like an older receiver (AES-CTR video, no screen audio).
     pub core_utils: bool,
+    /// Answer every SETUP with 403 (a receiver refusing the session).
+    pub reject_setup: bool,
+    /// HAP error code `/pair-setup` answers with (1 = unavailable: the sender retries HKP 3).
+    pub pair_setup_error: u8,
 }
 
 impl Default for FakeOptions {
     fn default() -> Self {
-        Self { core_utils: true }
+        Self { core_utils: true, reject_setup: false, pair_setup_error: 1 }
     }
 }
 
@@ -65,6 +69,8 @@ pub struct FakeStats {
     pub timing_replies: usize,
     /// 200 answers from the sender on the event channel.
     pub event_replies: usize,
+    /// The `timingPort` the sender advertised in its session SETUP.
+    pub sender_timing_port: u16,
 }
 
 #[derive(Default)]
@@ -82,6 +88,7 @@ struct Shared {
     accessory: SigningKey,
     controller_ltpk: [u8; 32],
     core_utils: bool,
+    opts: FakeOptions,
     ports: Ports,
     timing: UdpSocket,
 }
@@ -170,6 +177,7 @@ impl FakeReceiver {
             accessory,
             controller_ltpk: credentials.ltpk,
             core_utils: opts.core_utils,
+            opts,
             ports,
             timing,
         });
@@ -286,7 +294,7 @@ fn handle(s: &Arc<Shared>, req: &InRequest, verify: &mut Verify, encrypt_after: 
             log(format!("POST {path} hkp={hkp} pd={pd}"));
             match path {
                 "/pair-pin-start" => (200, Vec::new()),
-                "/pair-setup" => (200, tlv(&[(6, &[2]), (7, &[1])])),
+                "/pair-setup" => (200, tlv(&[(6, &[2]), (7, &[s.opts.pair_setup_error])])),
                 _ => (200, pair_verify(s, &req.body, verify, encrypt_after)),
             }
         }
@@ -360,6 +368,12 @@ fn pair_verify(s: &Shared, body: &[u8], verify: &mut Verify, encrypt_after: &mut
 
 fn setup(s: &Arc<Shared>, body: &[u8]) -> (u16, Vec<u8>) {
     let Ok(Value::Dictionary(d)) = plist_from_bytes(body) else { return (400, Vec::new()) };
+    if let Some(tp) = d.get("timingPort").and_then(Value::as_unsigned_integer).and_then(|v| u16::try_from(v).ok()) {
+        s.stat(|st| st.sender_timing_port = tp);
+    }
+    if s.opts.reject_setup {
+        return (403, Vec::new());
+    }
     let stream = d.get("streams").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_dictionary);
     let p = s.ports;
     let mut out = Dictionary::new();
