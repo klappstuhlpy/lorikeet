@@ -380,6 +380,12 @@ impl Drop for Capturer {
     }
 }
 
+/// `TryGetNextFrame` returns null when no frame is queued (e.g. a FrameArrived that raced a
+/// `Recreate`); windows-rs maps that null to `Error::empty()`. That is a skip, not a failure.
+fn is_benign_no_frame(e: &windows::core::Error) -> bool {
+    e.code() == windows::core::Error::empty().code()
+}
+
 fn on_frame(
     pool: &Direct3D11CaptureFramePool,
     rt_device: &AgileReference<IDirect3DDevice>,
@@ -387,7 +393,11 @@ fn on_frame(
     context: &ID3D11DeviceContext,
     shared: &Mutex<Shared>,
 ) -> windows::core::Result<()> {
-    let frame = pool.TryGetNextFrame()?;
+    let frame = match pool.TryGetNextFrame() {
+        Ok(f) => f,
+        Err(e) if is_benign_no_frame(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    };
     let Ok(mut s) = shared.lock() else {
         return Ok(());
     };
@@ -485,6 +495,13 @@ mod tests {
             Err(mpsc::error::TryRecvError::Disconnected)
         ));
         assert!(matches!(&s.error, Some(CaptureError::Windows(e)) if e.code() == E_FAIL));
+    }
+
+    #[test]
+    fn empty_frame_read_is_benign_real_errors_are_not() {
+        assert!(is_benign_no_frame(&windows::core::Error::empty()));
+        assert!(!is_benign_no_frame(&DXGI_ERROR_DEVICE_REMOVED.into()));
+        assert!(!is_benign_no_frame(&E_FAIL.into()));
     }
 
     #[test]

@@ -185,6 +185,49 @@ async fn window_resize_delivers_new_size() {
 
 #[tokio::test]
 #[ignore = "needs an interactive desktop session"]
+async fn repeated_resizes_keep_stream_alive() {
+    let flicker = Flicker::new(100, 100, 320, 240);
+    let (cap, mut rx) = Capturer::start(Target::Window(flicker.hwnd), 60).expect("start capture");
+    for i in 0..10 {
+        let (w, h) = if i % 2 == 0 {
+            (640, 480)
+        } else {
+            (330 + i * 7, 250 + i * 5)
+        };
+        // SAFETY: test-owned window; SetWindowPos is fine cross-thread (the owner thread pumps).
+        unsafe {
+            SetWindowPos(
+                HWND(flicker.hwnd as *mut _),
+                None,
+                100,
+                100,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .unwrap();
+        }
+        // Resize again almost immediately too, so Recreate races with queued frames.
+        tokio::time::sleep(Duration::from_millis(if i % 3 == 0 { 5 } else { 150 })).await;
+        while rx.try_recv().is_ok() {}
+        assert!(
+            cap.last_error().is_none(),
+            "stream failed after resize {i}: {:?}",
+            cap.last_error()
+        );
+    }
+    let tail = collect(&mut rx, Duration::from_millis(500)).await;
+    println!(
+        "repeated resizes: {} frames after the last resize",
+        tail.len()
+    );
+    assert!(!tail.is_empty(), "stream died after repeated resizes");
+    assert!(cap.last_error().is_none(), "{:?}", cap.last_error());
+    cap.stop();
+}
+
+#[tokio::test]
+#[ignore = "needs an interactive desktop session"]
 async fn window_closed_ends_stream() {
     let flicker = Flicker::new(100, 100, 200, 200);
     let (cap, mut rx) = Capturer::start(Target::Window(flicker.hwnd), 30).expect("start capture");
