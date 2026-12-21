@@ -113,11 +113,10 @@ async fn pair(target: &str) -> i32 {
     for attempt in 1..=PIN_ATTEMPTS {
         match lorikeet_airplay::pair(&r, &id, read_pin, &store).await {
             Ok(c) => {
-                // `save` refuses to replace a different receiver key; the user asked to re-pair.
-                if store.load(&r.id).is_none_or(|old| old.ltpk != c.ltpk) {
-                    store.forget(&r.id);
-                    store.save(&c);
-                }
+                // Reaching here took the PIN shown on the TV, so this is a deliberate (re-)pair:
+                // replace any stored entry (`save` refuses to overwrite an existing one).
+                store.forget(&r.id);
+                store.save(&c);
                 if store.load(&r.id).is_none() {
                     fail("paired, but the credentials could not be stored in the Windows Credential Manager");
                 }

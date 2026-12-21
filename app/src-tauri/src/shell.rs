@@ -2,6 +2,7 @@
 //! the Tauri tray/window wiring. Needs a desktop session, the network and a GPU encoder, so
 //! it is not unit-tested; `Controller` carries the logic.
 use std::sync::Mutex;
+use std::time::Instant;
 use std::time::Duration;
 
 use lorikeet_airplay::{AirPlayError, PairError, Receiver};
@@ -26,14 +27,21 @@ pub struct Real {
     found: Mutex<Vec<Receiver>>,
 }
 
+/// The receiver with exactly this device id. The GUI only ever passes ids it listed, so a
+/// name or IP (which the CLI accepts) must not select a different device.
+pub fn by_id(found: &[Receiver], id: &str) -> Option<Receiver> {
+    let same: Vec<Receiver> = found.iter().filter(|r| r.id.eq_ignore_ascii_case(id)).cloned().collect();
+    pick(&same, id)
+}
+
 impl Real {
     async fn lookup(&self, id: &str) -> Result<Receiver, String> {
-        let cached = pick(&self.found.lock().unwrap_or_else(|p| p.into_inner()), id);
+        let cached = by_id(&self.found.lock().unwrap_or_else(|p| p.into_inner()), id);
         if let Some(r) = cached {
             return Ok(r);
         }
         let found = lorikeet_discovery::discover(DISCOVERY).await.map_err(|e| format!("discovery failed: {e}"))?;
-        pick(&found, id).ok_or_else(|| "receiver not found".to_string())
+        by_id(&found, id).ok_or_else(|| "receiver not found".to_string())
     }
 }
 
@@ -59,11 +67,10 @@ impl Backend for Real {
         .await;
         match res {
             Ok(c) => {
-                // `save` refuses to replace a different receiver key; the user asked to re-pair.
-                if store.load(&r.id).is_none_or(|old| old.ltpk != c.ltpk) {
-                    store.forget(&r.id);
-                    store.save(&c);
-                }
+                // Reaching here took the PIN shown on the TV, so this is a deliberate (re-)pair:
+                // replace any stored entry (`save` refuses to overwrite an existing one).
+                store.forget(&r.id);
+                store.save(&c);
                 if store.load(&r.id).is_none() {
                     return Err(Fail::Other("could not store credentials in Windows Credential Manager".into()));
                 }
@@ -98,6 +105,10 @@ impl Backend for Real {
 }
 
 type C = Controller<Real>;
+
+/// When the popup last hid because it lost focus: the click on the tray icon that caused it
+/// must not re-open it.
+static LAST_BLUR_HIDE: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[tauri::command]
 async fn list_receivers(c: State<'_, C>) -> Result<Vec<ReceiverDto>, ()> {
@@ -164,6 +175,10 @@ pub fn run() {
                             let _ = w.hide();
                             return;
                         }
+                        let blurred = LAST_BLUR_HIDE.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+                        if blurred {
+                            return;
+                        }
                         // Above the tray icon, centred on it, kept on screen.
                         let scale = w.scale_factor().unwrap_or(1.0);
                         let (pos, size) = (rect.position.to_physical::<f64>(scale), rect.size.to_physical::<f64>(scale));
@@ -180,6 +195,7 @@ pub fn run() {
                 let w2 = w.clone();
                 w.on_window_event(move |e| match e {
                     WindowEvent::Focused(false) => {
+                        *LAST_BLUR_HIDE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
                         let _ = w2.hide();
                     }
                     _ => {}

@@ -59,6 +59,8 @@ struct Inner {
     /// Bumped on every start/stop so a finished stale task cannot overwrite the state.
     gen: u64,
     monitor: usize,
+    /// Receiver id of the pairing waiting for a PIN.
+    pending: String,
     pin_tx: Option<mpsc::UnboundedSender<String>>,
     stop_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
@@ -66,7 +68,9 @@ struct Inner {
 
 struct Shared<B> {
     backend: B,
-    emit: Box<dyn Fn(&str) + Send + Sync>,
+    /// States go to a forwarder thread that calls the `emit` callback, so a slow or blocked
+    /// callback (tray icon on the main thread) can never hold up the state lock.
+    events: std::sync::mpsc::Sender<String>,
     inner: Mutex<Inner>,
 }
 
@@ -78,7 +82,7 @@ impl<B> Shared<B> {
     fn set_locked(&self, i: &mut Inner, s: &str) {
         if i.state != s {
             i.state = s.to_string();
-            (self.emit)(s);
+            let _ = self.events.send(s.to_string());
         }
     }
 
@@ -97,8 +101,10 @@ pub struct Controller<B> {
 impl<B: Backend> Controller<B> {
     /// `emit` is called with every new state (`mirror-state` event payload).
     pub fn new(backend: B, emit: impl Fn(&str) + Send + Sync + 'static) -> Self {
-        let inner = Inner { state: "idle".into(), gen: 0, monitor: 0, pin_tx: None, stop_tx: None, task: None };
-        Controller { s: Arc::new(Shared { backend, emit: Box::new(emit), inner: Mutex::new(inner) }) }
+        let inner = Inner { state: "idle".into(), gen: 0, monitor: 0, pending: String::new(), pin_tx: None, stop_tx: None, task: None };
+        let (events, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || rx.into_iter().for_each(|s| emit(&s)));
+        Controller { s: Arc::new(Shared { backend, events, inner: Mutex::new(inner) }) }
     }
 
     pub fn backend(&self) -> &B {
@@ -123,6 +129,9 @@ impl<B: Backend> Controller<B> {
         let s = self.s.clone();
         let mut i = s.lock();
         if i.state == "needs-pin" {
+            if i.pending != id {
+                return Err("another device is waiting for its PIN".into());
+            }
             if let (Some(p), Some(tx)) = (pin, &i.pin_tx) {
                 let _ = tx.send(p);
                 s.set_locked(&mut i, "connecting");
@@ -140,6 +149,7 @@ impl<B: Backend> Controller<B> {
         if let Some(p) = pin {
             let _ = tx.send(p);
         }
+        i.pending = id.to_string();
         i.pin_tx = Some(tx);
         i.stop_tx = None;
         let id = id.to_string();

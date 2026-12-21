@@ -11,6 +11,7 @@
   let current = $state<Receiver | null>(null); // the device being mirrored to
   let scanning = $state(false);
   let pin = $state("");
+  let asks = $state(0); // PIN requests in this attempt; more than one means the first code expired
 
   const busy = $derived(state === "connecting" || state === "streaming");
   const error = $derived(state.startsWith("error:") ? state.slice(6) : "");
@@ -23,7 +24,7 @@
   async function start(r: Receiver, p?: string) {
     current = r;
     pin = "";
-    try { await invoke("start_mirror", { id: r.id, pin: p ?? null }); } catch (e) { state = `error:${e}`; }
+    try { await invoke("start_mirror", { id: r.id, pin: p ?? null }); } catch (e) { if (state === "idle") state = `error:${e}`; }
   }
 
   const stop = () => invoke("stop_mirror");
@@ -35,6 +36,8 @@
     scan();
     const un = listen<string>("mirror-state", (e) => {
       state = e.payload;
+      if (state === "needs-pin") asks++;
+      else if (state !== "connecting") asks = 0;
       if (state === "idle" || state.startsWith("error:")) scan();
     });
     return () => { un.then((f) => f()); };
@@ -55,9 +58,9 @@
 
   {#if state === "needs-pin"}
     <form onsubmit={(e) => { e.preventDefault(); current && start(current, pin); }}>
-      <p class="hint">Type the 4-digit PIN shown on the TV.</p>
+      <p class="hint">{asks > 1 ? "Apple TV asked again. Enter the new code now shown on the TV." : "Type the 4-digit PIN shown on the TV."}</p>
       <!-- svelte-ignore a11y_autofocus -->
-      <input bind:value={pin} inputmode="numeric" maxlength="4" placeholder="0000" aria-label="PIN" autofocus />
+      <input bind:value={pin} oninput={() => (pin = pin.replace(/\D/g, ""))} inputmode="numeric" maxlength="4" placeholder="0000" aria-label="PIN" autofocus />
       <div class="row">
         <button type="button" class="quiet" onclick={stop}>Cancel</button>
         <button class="go" disabled={pin.length !== 4}>Pair</button>
