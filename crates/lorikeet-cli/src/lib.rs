@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use lorikeet_audio::{PcmChunk, ALAC_FRAME_SAMPLES, SAMPLE_RATE};
 use lorikeet_capture::Frame;
 use lorikeet_encode::{EncodeError, Encoded, Encoder};
 use rand::RngCore;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 /// An idle desktop yields no capture frames; re-encode the last one at least this often.
 const IDLE_REFRESH: Duration = Duration::from_secs(1);
@@ -111,6 +112,63 @@ pub struct Video {
     pub frames: mpsc::Receiver<Frame>,
 }
 
+/// Switches that act on a running session.
+#[derive(Debug)]
+pub struct Controls {
+    paused: AtomicBool,
+    /// Audio gain in percent; 0 is silence.
+    gain: AtomicU8,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Controls {
+            paused: AtomicBool::new(false),
+            gain: AtomicU8::new(100),
+        }
+    }
+}
+
+impl Controls {
+    /// Freezes the picture on the last frame and silences audio; the session stays up.
+    pub fn set_paused(&self, on: bool) {
+        self.paused.store(on, Relaxed);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Relaxed)
+    }
+
+    /// Volume in percent, clamped to 0..=100.
+    pub fn set_gain(&self, percent: u8) {
+        self.gain.store(percent.min(100), Relaxed);
+    }
+
+    /// The gain to apply right now.
+    pub fn gain(&self) -> u8 {
+        if self.paused() {
+            0
+        } else {
+            self.gain.load(Relaxed)
+        }
+    }
+}
+
+/// Another picture source for a running session. Its frames must live on the device of the
+/// session's encoder; other sizes are letterboxed, so the receiver notices nothing.
+pub struct NewSource {
+    pub first: Frame,
+    pub frames: mpsc::Receiver<Frame>,
+    /// Fires once the old source is no longer read and may be stopped.
+    pub taken: oneshot::Sender<()>,
+}
+
+/// Live control of [`mirror_notify`].
+pub struct Live {
+    pub controls: Arc<Controls>,
+    pub sources: mpsc::Receiver<NewSource>,
+}
+
 /// Connects to `r` and mirrors until `stop` resolves (TEARDOWN, `Ok`) or the receiver goes
 /// away (`Err(Disconnected)`, noticed within 5 s). `audio` is the system-audio loopback;
 /// silence is sent while it delivers nothing (or when it is `None`).
@@ -122,16 +180,23 @@ pub async fn mirror(
     opts: SendOptions,
     stop: impl Future<Output = ()>,
 ) -> Result<(), SendError> {
-    mirror_notify(r, creds, video, audio, opts, stop, || {}).await
+    let live = Live {
+        controls: Arc::default(),
+        sources: mpsc::channel(1).1,
+    };
+    mirror_notify(r, creds, video, audio, opts, live, stop, || {}).await
 }
 
-/// [`mirror`], calling `connected` once the session is established (the GUI's "streaming").
+/// [`mirror`], calling `connected` once the session is established (the GUI's "streaming")
+/// and obeying `live`.
+#[allow(clippy::too_many_arguments)]
 pub async fn mirror_notify(
     r: &Receiver,
     creds: &Credentials,
     video: Video,
     mut audio: Option<mpsc::Receiver<PcmChunk>>,
     opts: SendOptions,
+    mut live: Live,
     stop: impl Future<Output = ()>,
     connected: impl FnOnce(),
 ) -> Result<(), SendError> {
@@ -184,6 +249,8 @@ pub async fn mirror_notify(
         ..AudioPump::default()
     };
     v.frame(&mut session, first).await?;
+    // The newest frame not shown yet: captured during a pause, or a new source's first.
+    let mut held: Option<Frame> = None;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -191,16 +258,36 @@ pub async fn mirror_notify(
             biased;
             () = &mut stop => break,
             why = session.closed() => return Err(SendError::Disconnected(why.to_string())),
+            Some(n) = live.sources.recv() => {
+                frames = n.frames;
+                held = Some(n.first);
+                let _ = n.taken.send(());
+            }
             f = frames.recv() => match f {
-                Some(f) => v.frame(&mut session, f).await?,
-                None => return Err(SendError::CaptureEnded),
+                Some(f) if live.controls.paused() => held = Some(f),
+                Some(f) => {
+                    held = None;
+                    v.frame(&mut session, f).await?;
+                }
+                None => {
+                    // Not the receiver's fault: say goodbye so the TV leaves the frozen picture.
+                    if let Err(e) = session.teardown().await {
+                        log::warn!("TEARDOWN failed: {e}");
+                    }
+                    return Err(SendError::CaptureEnded);
+                }
             },
             c = recv(&mut audio), if audio.is_some() => match c {
                 Some(c) => a.push(c),
                 None => audio = None, // loopback ended: keep the audio clock running on silence
             },
             _ = tick.tick() => {
-                a.pump(&mut session).await?;
+                a.pump(&mut session, live.controls.gain()).await?;
+                if !live.controls.paused() {
+                    if let Some(f) = held.take() {
+                        v.frame(&mut session, f).await?;
+                    }
+                }
                 v.refresh_if_idle(&mut session).await?;
             }
         }
@@ -390,23 +477,28 @@ impl AudioPump {
         gap
     }
 
-    /// The next complete ALAC packet's PCM and pts.
-    fn next_packet(&mut self) -> Option<(Vec<i16>, Duration)> {
+    /// The next complete ALAC packet's PCM at `gain` percent, and its pts.
+    fn next_packet(&mut self, gain: u8) -> Option<(Vec<i16>, Duration)> {
         if self.pcm.len() < ALAC_FRAME_SAMPLES * 2 {
             return None;
         }
-        let pcm: Vec<i16> = self.pcm.drain(..ALAC_FRAME_SAMPLES * 2).collect();
+        let scale = |s: i16| (i32::from(s) * i32::from(gain) / 100) as i16;
+        let pcm: Vec<i16> = self
+            .pcm
+            .drain(..ALAC_FRAME_SAMPLES * 2)
+            .map(scale)
+            .collect();
         let pts = Duration::from_nanos(self.sent * 1_000_000_000 / u64::from(SAMPLE_RATE));
         self.sent += ALAC_FRAME_SAMPLES as u64;
         Some((pcm, pts))
     }
 
-    async fn pump(&mut self, s: &mut Session) -> Result<(), SendError> {
+    async fn pump(&mut self, s: &mut Session, gain: u8) -> Result<(), SendError> {
         if !self.enabled {
             return Ok(());
         }
         self.fill_silence(Instant::now());
-        while let Some((pcm, pts)) = self.next_packet() {
+        while let Some((pcm, pts)) = self.next_packet(gain) {
             let alac = if self.verbatim {
                 lorikeet_audio::try_encode_alac_frame_verbatim(&pcm)
             } else {
@@ -497,7 +589,7 @@ mod tests {
         let added = a.fill_silence(t0 + Duration::from_millis(200));
         assert!((8800..=8830).contains(&added), "{added}");
         let mut pts = Vec::new();
-        while let Some((pcm, p)) = a.next_packet() {
+        while let Some((pcm, p)) = a.next_packet(100) {
             assert!(pcm.iter().all(|s| *s == 0));
             pts.push(p);
         }
@@ -512,7 +604,7 @@ mod tests {
             pts: Duration::ZERO,
         });
         assert_eq!(a.fill_silence(t0 + Duration::from_millis(250)), 0);
-        let (pcm, p) = a.next_packet().unwrap();
+        let (pcm, p) = a.next_packet(100).unwrap();
         assert!(pcm.contains(&7));
         let step = (p - *pts.last().unwrap())
             .as_nanos()
@@ -521,6 +613,24 @@ mod tests {
             step <= 1,
             "pts continue at one packet per 352 frames (ns rounding)"
         );
+    }
+
+    #[test]
+    fn gain_scales_pcm_and_pause_silences() {
+        let mut a = AudioPump::default();
+        a.push(PcmChunk {
+            samples: [i16::MIN, 1000].repeat(ALAC_FRAME_SAMPLES * 3),
+            pts: Duration::ZERO,
+        });
+        let c = Controls::default();
+        assert_eq!(a.next_packet(c.gain()).unwrap().0[..2], [i16::MIN, 1000]);
+        c.set_gain(50);
+        assert_eq!(a.next_packet(c.gain()).unwrap().0[..2], [-16384, 500]);
+        c.set_paused(true);
+        assert_eq!(a.next_packet(c.gain()).unwrap().0[..2], [0, 0]);
+        c.set_paused(false);
+        c.set_gain(255);
+        assert_eq!(c.gain(), 100, "clamped; pause does not lose the volume");
     }
 
     #[test]

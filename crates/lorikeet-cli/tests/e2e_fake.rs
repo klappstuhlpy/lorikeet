@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use lorikeet_airplay::testing::{FakeOptions, FakeReceiver};
 use lorikeet_capture::Frame;
-use lorikeet_cli::{exit_code, mirror, SendError, SendOptions, Video};
+use lorikeet_cli::{
+    exit_code, mirror, mirror_notify, Controls, Live, NewSource, SendError, SendOptions, Video,
+};
 use lorikeet_encode::{Encoder, EncoderConfig};
 use tokio::sync::{mpsc, oneshot};
 use windows::Win32::Graphics::Direct3D11::*;
@@ -241,4 +243,72 @@ async fn ctrl_c_during_connect_exits_0_and_leaks_no_tasks() {
         !matches!(answer, Ok(Ok(_))),
         "timing responder still running after cancelled connect"
     );
+}
+
+/// Pause freezes the picture but keeps the session fed; a new source takes over in the same
+/// session; when that source ends (window closed) the receiver gets its TEARDOWN.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pause_source_switch_and_source_end_keep_one_session() {
+    let f = FakeReceiver::start(FakeOptions::default()).await;
+    let Some((v, _feeder)) = video(3000) else {
+        return;
+    };
+    let dev = v.encoder.device().clone();
+    let controls = std::sync::Arc::new(Controls::default());
+    let (src_tx, sources) = mpsc::channel(1);
+    let live = Live {
+        controls: controls.clone(),
+        sources,
+    };
+    let driver = async {
+        let more = |n: u64, t| f.wait_until(move |s| s.video_frames as u64 >= n, t);
+        let count = || f.stats().video_frames as u64;
+        assert!(more(20, Duration::from_secs(10)).await, "{:?}", f.stats());
+        controls.set_paused(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let at = count();
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let paused = count() - at;
+        assert!((1..=4).contains(&paused), "{paused} frames while paused");
+        controls.set_paused(false);
+        assert!(more(count() + 20, Duration::from_secs(3)).await);
+
+        let black = Frame::black(&dev, 320, 200).unwrap();
+        let (tx, frames) = mpsc::channel(1);
+        let (taken, was_taken) = oneshot::channel();
+        let new = NewSource {
+            first: black,
+            frames,
+            taken,
+        };
+        assert!(src_tx.send(new).await.is_ok());
+        was_taken.await.unwrap();
+        let at = count();
+        assert!(
+            more(at + 3, Duration::from_secs(5)).await,
+            "{:?}",
+            f.stats()
+        );
+        drop(tx); // the window was closed
+    };
+    let never = std::future::pending::<()>();
+    let (res, ()) = tokio::join!(
+        mirror_notify(
+            &f.receiver,
+            &f.credentials,
+            v,
+            None,
+            OPTS,
+            live,
+            never,
+            || {}
+        ),
+        driver
+    );
+    assert!(matches!(res, Err(SendError::CaptureEnded)), "{res:?}");
+    let st = f.stats();
+    assert_eq!(st.log.last().map(String::as_str), Some("TEARDOWN"));
+    let setups = st.log.iter().filter(|l| *l == "SETUP video").count();
+    assert_eq!(setups, 1, "{:?}", st.log);
+    assert_eq!(st.decrypted_frames, st.video_frames);
 }
