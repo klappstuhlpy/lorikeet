@@ -378,6 +378,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lorikeet-encode"
+version = "0.0.0"
+dependencies = [
+ "lorikeet-capture",
+ "thiserror",
+ "windows",
+]
+
+[[package]]
 name = "lorikeet-pairing"
 version = "0.0.0"
 dependencies = [
