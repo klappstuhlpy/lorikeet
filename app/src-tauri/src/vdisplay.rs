@@ -2,11 +2,23 @@
 //! Both need administrator rights, so the app starts itself again, elevated, with one of the
 //! two arguments below. Nothing happens unless the user asks for it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::core::{w, GUID, HSTRING, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+use windows::Win32::Foundation::{
+    CloseHandle, LocalFree, ERROR_CANCELLED, ERROR_NO_MORE_ITEMS, E_FAIL, HLOCAL,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_DWORD,
+};
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
@@ -50,50 +62,126 @@ pub fn elevated(arg: &str) -> Result<(), String> {
     }
 }
 
-/// The elevated half. `dir` holds the bundled driver files, next to this program.
+/// The driver files travel inside the program: the install folder is the user's to write to,
+/// so nothing elevated may be read from it.
+const PAYLOAD: [(&str, &[u8]); 3] = [
+    ("MttVDD.inf", include_bytes!("../driver/MttVDD.inf")),
+    ("MttVDD.cat", include_bytes!("../driver/MttVDD.cat")),
+    ("MttVDD.dll", include_bytes!("../driver/MttVDD.dll")),
+];
+
+/// The elevated half.
 pub fn run(arg: &str) -> windows::core::Result<()> {
     if arg == REMOVE {
-        return remove();
+        remove()?;
+        return mark(false);
     }
-    let dir = driver_dir();
-    // The driver reads its settings from this fixed place; an existing file is the user's.
-    let settings = Path::new("C:\\VirtualDisplayDriver");
-    let target = settings.join("vdd_settings.xml");
-    if !target.exists() {
-        std::fs::create_dir_all(settings)
-            .and_then(|()| std::fs::copy(dir.join("vdd_settings.xml"), &target))
-            .map_err(|e| windows::core::Error::new(windows::core::HRESULT(-1), e.to_string()))?;
-    }
+    let staging = Staging::new()?;
     let created = devices()?.count == 0;
     if created {
         create_device()?;
     }
-    let inf = HSTRING::from(dir.join("MttVDD.inf").as_os_str());
+    let inf = HSTRING::from(staging.0.join("MttVDD.inf").as_os_str());
     // SAFETY: both strings are NUL-terminated and live across the call.
     let installed = unsafe {
         UpdateDriverForPlugAndPlayDevicesW(
             None,
             &HSTRING::from(HARDWARE_ID),
             &inf,
-            INSTALLFLAG_FORCE,
+            Default::default(),
             None,
         )
     };
-    if installed.is_err() && created {
-        // Leave no driverless device behind.
-        let _ = remove();
+    match installed {
+        // The device already runs this driver or a newer one.
+        Err(e) if e.code() == ERROR_NO_MORE_ITEMS.to_hresult() => {}
+        Err(e) => {
+            if created {
+                // Leave no driverless device behind.
+                let _ = remove();
+            }
+            return Err(e);
+        }
+        Ok(()) => {}
     }
-    installed?;
+    mark(true)?;
     // Windows attaches a new monitor at once; it should only be there while shared.
     lorikeet_capture::detach();
     Ok(())
 }
 
-fn driver_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("driver")))
-        .unwrap_or_default()
+/// A new folder only administrators can write to, holding the driver files.
+struct Staging(PathBuf);
+
+impl Staging {
+    fn new() -> windows::core::Result<Self> {
+        let mut windows_dir = [0u16; 260];
+        // SAFETY: the buffer is passed with its length.
+        let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut windows_dir)) } as usize;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = PathBuf::from(String::from_utf16_lossy(&windows_dir[..len]))
+            .join("Temp")
+            .join(format!("lorikeet-driver-{}-{nanos}", std::process::id()));
+        let mut security = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the descriptor is allocated by the call and freed below; `CreateDirectoryW`
+        // fails on an existing path, so nothing planted there beforehand is ever used.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                // Owned by and open to administrators and the system only, not inherited.
+                w!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"),
+                SDDL_REVISION_1,
+                &mut security,
+                None,
+            )?;
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: security.0,
+                bInheritHandle: false.into(),
+            };
+            let made = CreateDirectoryW(&HSTRING::from(dir.as_os_str()), Some(&attributes));
+            LocalFree(Some(HLOCAL(security.0)));
+            made?;
+        }
+        let staging = Staging(dir);
+        for (name, bytes) in PAYLOAD {
+            std::fs::write(staging.0.join(name), bytes)
+                .map_err(|_| windows::core::Error::from(E_FAIL))?;
+        }
+        Ok(staging)
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        // Windows has its own copy in the driver store by now.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Tells the installer and uninstaller that Lorikeet set the driver up.
+fn mark(installed: bool) -> windows::core::Result<()> {
+    let key = w!("SOFTWARE\\Lorikeet");
+    let value = w!("DisplayDriver");
+    // SAFETY: `one` outlives the call, with its size passed along.
+    unsafe {
+        if installed {
+            let one = 1u32;
+            RegSetKeyValueW(
+                HKEY_LOCAL_MACHINE,
+                key,
+                value,
+                REG_DWORD.0,
+                Some((&raw const one).cast()),
+                4,
+            )
+            .ok()
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key, value);
+            Ok(())
+        }
+    }
 }
 
 fn create_device() -> windows::core::Result<()> {
@@ -192,4 +280,19 @@ fn remove() -> windows::core::Result<()> {
         unsafe { SetupDiCallClassInstaller(DIF_REMOVE, found.set, Some(data)) }?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_embedded_package_is_for_the_device_we_create() {
+        let inf = PAYLOAD[0].1;
+        // The INF may be UTF-16; dropping the zero bytes reads either.
+        let text: Vec<u8> = inf.iter().copied().filter(|&b| b != 0).collect();
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains(HARDWARE_ID));
+        assert!(text.contains("CatalogFile=MttVDD.cat"));
+    }
 }

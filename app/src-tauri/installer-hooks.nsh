@@ -2,6 +2,12 @@
 ; question when uninstalling. The app itself does the work, elevated (see vdisplay.rs).
 Var DriverBox
 
+; Set by the app once it has installed the driver.
+!macro ReadDriverMark
+  SetRegView 64
+  ReadRegDWORD $1 HKLM "SOFTWARE\Lorikeet" "DisplayDriver"
+!macroend
+
 ; A page between "installing" and "finish".
 !macro NSIS_HOOK_PREFINISHPAGE
   Page custom DriverPage DriverPageLeave
@@ -10,9 +16,10 @@ Var DriverBox
     ; Not for silent or passive installs, updates, or when it is already set up.
     IfSilent 0 +2
       Abort
+    !insertmacro ReadDriverMark
     ${If} $PassiveMode = 1
     ${OrIf} $UpdateMode = 1
-    ${OrIf} ${FileExists} "C:\VirtualDisplayDriver\vdd_settings.xml"
+    ${OrIf} $1 = 1
       Abort
     ${EndIf}
     nsDialogs::Create 1018
@@ -44,8 +51,9 @@ Var DriverBox
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro ReadDriverMark
   ${If} $UpdateMode <> 1
-  ${AndIf} ${FileExists} "C:\VirtualDisplayDriver\vdd_settings.xml"
+  ${AndIf} $1 = 1
     MessageBox MB_YESNO|MB_ICONQUESTION "Remove the virtual display driver too?$\r$\nAuch den virtuellen Bildschirmtreiber entfernen?" /SD IDNO IDNO +2
       ExecShellWait "runas" "$INSTDIR\${MAINBINARYNAME}.exe" "--remove-display-driver"
   ${EndIf}

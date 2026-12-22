@@ -21,7 +21,7 @@ projects below. Their copyright and licence terms continue to apply to the deriv
 - rusty_aac (Apache-2.0) decodes the AAC-ELD sound of incoming mirroring.
 
 - Virtual Display Driver 26.12.3 (MIT), https://github.com/VirtualDrivers/Virtual-Display-Driver.
-  Shipped unmodified in app/src-tauri/driver/ with its licence.
+  Its signed driver files are embedded unmodified (app/src-tauri/driver/); licence alongside.
 
 Files influenced:
 - crates/lorikeet-receiver/        (UxPlay)
