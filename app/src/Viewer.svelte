@@ -6,7 +6,9 @@
   import type { Settings } from "./types";
 
   // First byte of each message (receive.rs).
-  const CONFIG = 0, KEY = 2, RESET = 3;
+  const CONFIG = 0, KEY = 2, RESET = 3, AUDIO = 4, VOLUME = 5;
+  // Seconds of sound held back against network jitter, and the most before some is skipped.
+  const CUSHION = 0.08, MAX_LAG = 0.3;
 
   let canvas: HTMLCanvasElement;
   let failed = $state(false);
@@ -23,6 +25,28 @@
     let config: VideoDecoderConfig | null = null;
     let waitKey = true;
     let time = 0;
+
+    const sound = new AudioContext({ sampleRate: 44100 });
+    const volume = sound.createGain();
+    volume.connect(sound.destination);
+    let playAt = 0;
+
+    function play(data: Uint8Array) {
+      const pcm = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      const frames = data.byteLength / 8;
+      if (playAt < sound.currentTime) playAt = sound.currentTime + CUSHION;
+      if (!frames || playAt > sound.currentTime + MAX_LAG) return;
+      const buffer = sound.createBuffer(2, frames, 44100);
+      for (let channel = 0; channel < 2; channel++) {
+        const out = buffer.getChannelData(channel);
+        for (let i = 0; i < frames; i++) out[i] = pcm.getFloat32((i * 2 + channel) * 4, true);
+      }
+      const source = sound.createBufferSource();
+      source.buffer = buffer;
+      source.connect(volume);
+      source.start(playAt);
+      playAt += buffer.duration;
+    }
 
     function reset() {
       if (decoder && decoder.state !== "closed") decoder.close();
@@ -52,7 +76,11 @@
       const bytes = new Uint8Array(message);
       const tag = bytes[0];
       const data = bytes.subarray(1);
-      if (tag === CONFIG) {
+      if (tag === AUDIO) {
+        play(data);
+      } else if (tag === VOLUME) {
+        volume.gain.value = new DataView(message).getFloat32(1, true);
+      } else if (tag === CONFIG) {
         // avcC: version, profile, compatibility, level.
         const codec = "avc1." + [...data.subarray(1, 4)].map((b) => b.toString(16).padStart(2, "0")).join("");
         config = { codec, description: data.slice(), optimizeForLatency: true };
@@ -60,6 +88,7 @@
       } else if (tag === RESET) {
         config = null;
         failed = false;
+        volume.gain.value = 1;
         reset();
         ctx.clearRect(0, 0, canvas.width, canvas.height);
       } else {
@@ -76,7 +105,7 @@
       if (e.key === "Escape") getCurrentWindow().setFullscreen(false);
     };
     window.addEventListener("keydown", keys);
-    return () => { window.removeEventListener("keydown", keys); reset(); };
+    return () => { window.removeEventListener("keydown", keys); reset(); sound.close(); };
   });
 </script>
 

@@ -9,7 +9,7 @@ Free, open source, no account, no telemetry.</p>
 > **Status: early, pre-release.**
 > - **Verified on hardware:** the command-line tool against one Apple TV 4K on tvOS 27.2.1: PIN pairing, FairPlay, ChaCha20-Poly1305 video, ALAC audio, about 1 s latency.
 > - **Not yet run on hardware or CI:** the tray app (displays, application windows, audio only, pause, volume, settings), the installers, and the GitHub Actions workflow. The code and its tests are there; nobody has used the GUI against a real TV yet.
-> - **Receiving from iPhone/iPad:** checked with a stand-in sender only (video shows in the real app); no real iPhone or iPad yet. No sound.
+> - **Receiving from iPhone/iPad:** the picture works on real hardware; sound has only automated tests so far.
 > - **Planned only:** Extend Desktop, media/DLNA, Google Cast, Miracast handoff.
 >
 > Nothing is published yet; the repository is local. See [docs/compatibility.md](docs/compatibility.md).
@@ -25,7 +25,7 @@ Lorikeet is a GPL-3.0-or-later alternative to AirParrot, written in Rust with a 
 | Mirror a monitor at up to 1080p, 30 or 60 fps | Pause, volume, mute, mouse pointer on/off | Google Cast |
 | System audio (WASAPI loopback, ALAC) | Quality presets, manual bitrate, theme, accent, start with Windows | Miracast handoff |
 | Hardware H.264 encode (GPU), software fallback | English and German UI ([translating](docs/translating.md)) | |
-| | Receive screen mirroring from iPhone and iPad (video only) | Sound when receiving |
+| | Receive screen mirroring from iPhone and iPad (picture and sound) | |
 
 60 fps and the 16 Mbit/s "high" preset have not been tried on a TV either.
 
@@ -115,7 +115,7 @@ Frames stay on the GPU until they are encoded. Every source is letterboxed into 
 ## Roadmap
 
 1. Run the GUI, installer and CI on real machines; fix what turns up. Add screenshots.
-2. Try receiving with real iPhones and iPads, then add sound (AAC-ELD).
+2. Try receiving on more iPhone and iPad models.
 3. Test more Apple TV models, and AirShow/UxPlay as receivers.
 4. Later, each its own plan: Extend Desktop, media/DLNA, Google Cast, Miracast handoff.
 

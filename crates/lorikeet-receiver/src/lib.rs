@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! AirPlay screen-mirroring receiver (video only).
+//! AirPlay screen-mirroring receiver (H.264 video and AAC-ELD sound).
 //!
 //! Protocol behaviour follows UxPlay (GPL-3.0; lib/raop_handlers.h, pairing.c, dnssd.c,
 //! raop_rtp_mirror.c): legacy pair-verify, FairPlay v3, NTP timing, AES-CTR H.264.
@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod advert;
+mod audio;
 mod conn;
 mod rtsp;
 
@@ -28,7 +29,7 @@ pub use advert::{advertise, Advert, AdvertError};
 /// Connections held at once; an iPhone uses a few.
 const MAX_CONNECTIONS: usize = 8;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// A device started mirroring; its name as it reports it.
     Connected(String),
@@ -39,6 +40,10 @@ pub enum Event {
         keyframe: bool,
         data: Vec<u8>,
     },
+    /// Interleaved stereo at 44.1 kHz.
+    Audio(Vec<f32>),
+    /// The sender's volume buttons, as a gain from 0 to 1.
+    Volume(f32),
     Disconnected,
 }
 

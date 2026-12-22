@@ -13,6 +13,8 @@ use crate::shell::Real;
 use crate::Controller;
 
 const VIEWER: &str = "viewer";
+/// Tauri's defaults, plus sound without a click in the viewer.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 /// Frames held while the viewer is still loading (about half a minute).
 const BACKLOG: usize = 900;
 
@@ -21,6 +23,10 @@ const CONFIG: u8 = 0;
 const DELTA: u8 = 1;
 const KEY: u8 = 2;
 const RESET: u8 = 3;
+/// Little-endian f32 samples, interleaved stereo at 44.1 kHz.
+const AUDIO: u8 = 4;
+/// One little-endian f32 gain.
+const VOLUME: u8 = 5;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReceiveStatus {
@@ -118,6 +124,15 @@ fn on_event(app: &AppHandle, event: Event) {
         Event::Frame { keyframe, data } => {
             state.lock().send(if keyframe { KEY } else { DELTA }, &data)
         }
+        // Sound that nobody can play yet is dropped, not saved up.
+        Event::Audio(pcm) => {
+            let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let mut i = state.lock();
+            if i.viewer.is_some() {
+                i.send(AUDIO, &bytes);
+            }
+        }
+        Event::Volume(gain) => state.lock().send(VOLUME, &gain.to_le_bytes()),
         Event::Disconnected => {
             {
                 let mut i = state.lock();
@@ -154,6 +169,8 @@ fn open_viewer(app: &AppHandle) -> tauri::Result<()> {
     // Created now, hidden, so it is ready when the first frame arrives.
     let w = WebviewWindowBuilder::new(app, VIEWER, WebviewUrl::App("index.html?viewer".into()))
         .title("Lorikeet")
+        // Must equal the main window's (tauri.conf.json): one WebView2 environment.
+        .additional_browser_args(BROWSER_ARGS)
         .inner_size(960.0, 600.0)
         .visible(false)
         .build()?;

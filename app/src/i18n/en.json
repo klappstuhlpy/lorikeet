@@ -87,7 +87,7 @@
   "receive.waiting": "Waiting for a device",
   "receive.connected": "{name} is mirroring",
   "receive.disconnect": "Disconnect",
-  "receive.warning": "While this is on, anyone on your network can put their screen on this PC. There is no sound yet.",
+  "receive.warning": "While this is on, anyone on your network can put their screen on this PC.",
   "error.retry": "Pick a device to try again.",
   "error.wrong_pin": "Wrong PIN.",
   "error.receiver_not_found": "The device could not be found.",

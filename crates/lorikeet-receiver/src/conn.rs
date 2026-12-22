@@ -61,6 +61,7 @@ struct Conn {
     fp: Option<fp::FpSession>,
     /// The stream master key from the first SETUP.
     key: Option<[u8; 16]>,
+    iv: Option<[u8; 16]>,
     name: String,
     // Field order: the media tasks stop before the slot reports the disconnect.
     media: JoinSet<()>,
@@ -80,6 +81,7 @@ pub async fn run(shared: Arc<Shared>, mut stream: TcpStream, peer: IpAddr) {
         secret: None,
         fp: None,
         key: None,
+        iv: None,
         name: String::new(),
         media: JoinSet::new(),
         slot: None,
@@ -155,7 +157,11 @@ impl Conn {
                 )],
                 ..Reply::ok()
             },
-            ("SET_PARAMETER" | "FLUSH", _) | ("POST", "/feedback" | "/audioMode") => Reply::ok(),
+            ("SET_PARAMETER", _) => {
+                self.volume(&req.body);
+                Reply::ok()
+            }
+            ("FLUSH", _) | ("POST", "/feedback" | "/audioMode") => Reply::ok(),
             _ => Reply::status("404 Not Found"),
         }
     }
@@ -319,6 +325,8 @@ impl Conn {
                 });
             }
             self.key = Some(fp::derive_stream_master_key(&raw, Some(&secret)));
+            let eiv = req.get("eiv").and_then(Value::as_data);
+            self.iv = eiv.and_then(|v| v.try_into().ok());
             let name = req.get("name").and_then(Value::as_string).unwrap_or("");
             self.name = clean(name, 64);
             let port = req.get("timingPort").and_then(Value::as_unsigned_integer);
@@ -409,18 +417,47 @@ impl Conn {
         Some(dict([("type", int(MIRROR)), ("dataPort", int(port))]))
     }
 
-    /// Sound is not played yet: take the packets so the sender carries on with the picture.
+    /// `volume: -15.000000` in dB, -30 to 0, and -144 for mute.
+    fn volume(&self, body: &[u8]) {
+        let db = std::str::from_utf8(body)
+            .ok()
+            .and_then(|s| s.strip_prefix("volume: ")?.trim().parse::<f32>().ok());
+        if let Some(db) = db.filter(|db| db.is_finite()) {
+            let gain = if db <= -144.0 {
+                0.0
+            } else {
+                10f32.powf(db.min(0.0) / 20.0)
+            };
+            (self.shared.emit)(Event::Volume(gain));
+        }
+    }
+
+    /// Returns the data and control ports. The control channel carries only clock sync and
+    /// resends, which are drained: a lost packet is 11 ms of silence.
     async fn audio(&mut self) -> Option<Dictionary> {
         let mut ports = [0u16; 2];
+        let mut audio = Some(crate::audio::Audio::new(
+            &self.key?,
+            &self.iv.unwrap_or_default(),
+        ));
         for port in &mut ports {
             let sock = UdpSocket::bind((self.local, 0)).await.ok()?;
             *port = sock.local_addr().ok()?.port();
+            let (mut audio, emit, peer) = (audio.take(), self.shared.emit.clone(), self.peer);
             self.media.spawn(async move {
-                let mut buf = [0u8; 2048];
+                let mut buf = [0u8; 4096];
                 loop {
                     // Errors here are Windows reporting ICMP noise or an oversized datagram.
-                    let _ = sock.recv_from(&mut buf).await;
-                    tokio::task::yield_now().await;
+                    let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                        tokio::task::yield_now().await;
+                        continue;
+                    };
+                    if from.ip() != peer {
+                        continue;
+                    }
+                    if let Some(pcm) = audio.as_mut().and_then(|a| a.packet(&buf[..n])) {
+                        emit(Event::Audio(pcm));
+                    }
                 }
             });
         }

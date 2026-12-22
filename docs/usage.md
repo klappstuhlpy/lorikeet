@@ -1,6 +1,6 @@
 # Usage
 
-The sending GUI described here has not yet been run against a real TV; the CLI has. Receiving has not been tried with a real iPhone or iPad. Where a sentence comes from reading the code rather than from using it, it says so.
+The sending GUI described here has not yet been run against a real TV; the CLI has. Receiving works with real hardware (picture, confirmed by the maintainer); its sound has only automated tests so far. Where a sentence comes from reading the code rather than from using it, it says so.
 
 ## Tray app
 
@@ -34,7 +34,7 @@ While streaming, the bottom bar shows the configured fps and bitrate (targets, n
 3. On the iPhone or iPad, open Control Center, tap **Screen Mirroring** and choose this PC's name.
 4. A window opens with the picture. Double-click or press F for full screen, Esc to leave it. Closing the window, or **Disconnect**, ends the mirroring.
 
-Limits: **no sound** yet, one device at a time, H.264 only, and videos from apps that refuse screen mirroring stay black. There is no PIN: while it is on, anyone on your network can mirror to this PC. Connections from outside the local network are refused.
+Sound plays on this PC and follows the phone's volume buttons. Limits: one device at a time, H.264 only, and videos from apps that refuse screen mirroring stay black. There is no PIN: while it is on, anyone on your network can mirror to this PC. Connections from outside the local network are refused.
 
 ## Settings
 

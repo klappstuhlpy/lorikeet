@@ -18,6 +18,8 @@ projects below. Their copyright and licence terms continue to apply to the deriv
   mDNS records, stream framing); crates/lorikeet-fairplay/src/replies.bin holds its FairPlay
   reply table, and the playfair code produced tests/playfair_vectors.txt.
 
+- rusty_aac (Apache-2.0) decodes the AAC-ELD sound of incoming mirroring.
+
 Files influenced:
 - crates/lorikeet-receiver/        (UxPlay)
 - crates/lorikeet-fairplay/        (whole crate: doubletake, playfair lineage)

@@ -88,7 +88,7 @@
   "receive.waiting": "Warte auf ein Gerät",
   "receive.connected": "{name} spiegelt gerade",
   "receive.disconnect": "Trennen",
-  "receive.warning": "Solange das an ist, kann jeder in deinem Netzwerk seinen Bildschirm auf diesen PC bringen. Ton gibt es noch nicht.",
+  "receive.warning": "Solange das an ist, kann jeder in deinem Netzwerk seinen Bildschirm auf diesen PC bringen.",
   "error.retry": "Wähle ein Gerät, um es erneut zu versuchen.",
   "error.wrong_pin": "Falscher Code.",
   "error.receiver_not_found": "Das Gerät wurde nicht gefunden.",

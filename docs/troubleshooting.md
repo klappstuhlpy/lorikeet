@@ -58,7 +58,7 @@ The TV went to sleep, left the network, or ended the session. Lorikeet notices w
 
 ## The iPhone does not list this PC, or cannot connect
 
-These causes are expected from the code; receiving has not been tried with a real iPhone yet.
+These causes are expected from the code, not collected from reports.
 
 - **Receive** must be on, and the phone and PC on the same network (not a guest Wi-Fi).
 - Windows Firewall must allow Lorikeet on private networks, and the network must be set to private.

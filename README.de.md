@@ -8,7 +8,7 @@ oder ein iPhone bzw. iPad auf deinen PC. Frei, quelloffen, ohne Konto und ohne T
 
 > **Stand: früh, noch keine Veröffentlichung.** Auf echter Hardware geprüft ist nur das
 > Kommandozeilenwerkzeug gegen ein Apple TV 4K. Die Oberfläche ist gegen kein echtes TV
-> getestet, der Empfang noch mit keinem echten iPhone oder iPad. Beim Empfang gibt es keinen Ton.
+> getestet. Das Bild beim Empfang funktioniert mit echter Hardware, der Ton ist noch ungeprüft.
 
 ## Schnellstart
 
