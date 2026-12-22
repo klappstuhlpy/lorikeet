@@ -15,7 +15,9 @@ jobs:
         working-directory: app
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # Hosted runners have no GPU with video support, which the encoder tests need; run those
+      # on a real PC before a release.
+      - run: cargo test --workspace --exclude lorikeet-encode --no-fail-fast
 
   fuzz-build:
     runs-on: ubuntu-latest

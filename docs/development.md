@@ -83,7 +83,7 @@ CI only compiles the targets. Long fuzz runs have not been done yet.
 
 ## CI
 
-`.github/workflows/ci.yml`: a Windows job (npm ci and build, `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace`) and an Ubuntu job that builds every fuzz target. The tests that need a GPU may fail on hosted runners without one.
+`.github/workflows/ci.yml`: a Windows job (npm ci and build, `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace`) and an Ubuntu job that builds every fuzz target. Hosted runners have no GPU, so CI skips the `lorikeet-encode` tests; run `cargo test --workspace` on a real PC before a release.
 
 ## Conventions
 
