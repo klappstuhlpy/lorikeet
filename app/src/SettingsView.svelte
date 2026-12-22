@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { NAMES, t } from "./i18n";
   import Icon from "./Icon.svelte";
   import type { Settings } from "./types";
 
@@ -13,7 +14,7 @@
 </script>
 
 {#snippet choice(label: string, key: keyof Settings, options: [unknown, string][])}
-  <fieldset>
+  <fieldset class="line">
     <legend>{label}</legend>
     <div class="seg">
       {#each options as [value, text]}
@@ -27,7 +28,7 @@
 {/snippet}
 
 {#snippet toggle(label: string, key: keyof Settings)}
-  <label class="switch">
+  <label class="line switch">
     <span>{label}</span>
     <input type="checkbox" role="switch" checked={!!settings[key]} onchange={(e) => { const on = e.currentTarget.checked; e.currentTarget.checked = !!settings[key]; save({ [key]: on }); }} />
   </label>
@@ -35,88 +36,86 @@
 
 <header>
   <!-- svelte-ignore a11y_autofocus -->
-  <button class="icon-btn" onclick={back} aria-label="Back" autofocus><Icon name="back" /></button>
-  <h1>Settings</h1>
+  <button class="icon-btn" onclick={back} aria-label={$t("settings.back")} autofocus><Icon name="back" /></button>
+  <h1>{$t("settings.title")}</h1>
 </header>
 
 <section aria-labelledby="s-picture">
-  <h2 id="s-picture">Picture</h2>
-  <p>Changes apply the next time you start.</p>
-  {@render choice("Quality", "quality", [["low", "720p"], ["balanced", "1080p"], ["high", "1080p high"]])}
-  {@render choice("Frames per second", "fps", [[30, "30"], [60, "60"]])}
-  <fieldset>
-    <legend>Bitrate</legend>
-    <div class="seg">
-      <label><input type="radio" name="rate" checked={settings.bitrate_kbps === null} onchange={() => save({ bitrate_kbps: null })} /><span>Auto</span></label>
-      <label><input type="radio" name="rate" checked={settings.bitrate_kbps !== null} onchange={() => save({ bitrate_kbps: 8000 })} /><span>Manual</span></label>
-    </div>
-  </fieldset>
-  {#if settings.bitrate_kbps !== null}
-    <label class="switch">
-      <span>Bitrate in kbit/s</span>
-      <input class="num" type="number" min="1000" max="50000" step="500" value={settings.bitrate_kbps} onchange={saveBitrate} />
-    </label>
-  {/if}
+  <h2 id="s-picture">{$t("settings.picture")}</h2>
+  <div class="group">
+    {@render choice($t("settings.quality"), "quality", [["low", "720p"], ["balanced", "1080p"], ["high", "1080p+"]])}
+    {@render choice($t("settings.fps"), "fps", [[30, "30"], [60, "60"]])}
+    <fieldset class="line">
+      <legend>{$t("settings.bitrate")}</legend>
+      <div class="seg">
+        <label><input type="radio" name="rate" checked={settings.bitrate_kbps === null} onchange={() => save({ bitrate_kbps: null })} /><span>{$t("settings.auto")}</span></label>
+        <label><input type="radio" name="rate" checked={settings.bitrate_kbps !== null} onchange={() => save({ bitrate_kbps: 8000 })} /><span>{$t("settings.manual")}</span></label>
+      </div>
+    </fieldset>
+    {#if settings.bitrate_kbps !== null}
+      <label class="line">
+        <span>{$t("settings.bitrateKbps")}</span>
+        <input class="num" type="number" min="1000" max="50000" step="500" value={settings.bitrate_kbps} onchange={saveBitrate} />
+      </label>
+    {/if}
+  </div>
+  <p>{$t("settings.pictureHint")}</p>
 </section>
 
 <section aria-labelledby="s-sharing">
-  <h2 id="s-sharing">Sharing</h2>
-  {@render toggle("Share audio", "share_audio")}
-  {@render toggle("Show mouse pointer", "show_cursor")}
-  {@render toggle("Remember last source and device", "remember")}
+  <h2 id="s-sharing">{$t("settings.sharing")}</h2>
+  <div class="group">
+    {@render toggle($t("transport.audio"), "share_audio")}
+    {@render toggle($t("transport.cursor"), "show_cursor")}
+    {@render toggle($t("settings.remember"), "remember")}
+  </div>
 </section>
 
 <section aria-labelledby="s-look">
-  <h2 id="s-look">Appearance</h2>
-  {@render choice("Theme", "theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}
-  {@render toggle("Animations", "animations")}
-  {@render choice("Spacing", "density", [["comfortable", "Comfortable"], ["compact", "Compact"]])}
-  <fieldset>
-    <legend>Accent colour</legend>
-    <div class="swatches">
-      {#each accents as a}
-        <input type="radio" name="accent" class={a} aria-label={a} title={a} checked={settings.accent === a} onchange={() => save({ accent: a })} />
-      {/each}
-    </div>
-  </fieldset>
+  <h2 id="s-look">{$t("settings.look")}</h2>
+  <div class="group">
+    {@render choice($t("settings.language"), "language", [["system", $t("settings.themeSystem")], ...Object.entries(NAMES)])}
+    {@render choice($t("settings.theme"), "theme", [["system", $t("settings.themeSystem")], ["light", $t("settings.themeLight")], ["dark", $t("settings.themeDark")]])}
+    {@render choice($t("settings.density"), "density", [["comfortable", $t("settings.comfortable")], ["compact", $t("settings.compact")]])}
+    <fieldset class="line">
+      <legend>{$t("settings.accent")}</legend>
+      <div class="swatches">
+        {#each accents as a}
+          <input type="radio" name="accent" class={a} aria-label={$t(`settings.accent.${a}`)} title={$t(`settings.accent.${a}`)} checked={settings.accent === a} onchange={() => save({ accent: a })} />
+        {/each}
+      </div>
+    </fieldset>
+    {@render toggle($t("settings.animations"), "animations")}
+  </div>
 </section>
 
 <section aria-labelledby="s-app">
-  <h2 id="s-app">App</h2>
-  {@render toggle("Hide when I click elsewhere", "auto_hide")}
-  {@render toggle("Start with Windows", "autostart")}
+  <h2 id="s-app">{$t("settings.app")}</h2>
+  <div class="group">
+    {@render toggle($t("settings.autoHide"), "auto_hide")}
+    {@render toggle($t("settings.autostart"), "autostart")}
+  </div>
 </section>
 
 <style>
   header { display: flex; align-items: center; gap: 6px; margin-left: -8px; }
-  h1 { font: 600 17px/1.2 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
-  section { display: flex; flex-direction: column; gap: 2px; }
-  section + section { border-top: 1px solid var(--line); padding-top: var(--gap); }
-  p { color: var(--dim); font-size: 12px; }
-  fieldset, .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--row); margin: 0; padding: 0; border: 0; }
+  h1 { font: 600 16px/1.3 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+  section { display: flex; flex-direction: column; gap: 6px; }
+  .group { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 2px 12px; }
+  .line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: var(--row); margin: 0; padding: 4px 0; border: 0; }
+  .line + :global(.line) { border-top: 1px solid var(--line); }
   legend { float: left; padding: 0; }
-  .switch { cursor: pointer; }
+  .switch { flex-wrap: nowrap; cursor: pointer; }
 
-  .seg { display: flex; padding: 2px; border-radius: 9px; background: var(--well); }
   .seg label { position: relative; cursor: pointer; }
   .seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-  .seg span { display: block; padding: 3px 9px; border-radius: 7px; color: var(--dim); font-size: 12px; transition: background-color .15s; }
-  .seg input:checked + span { background: var(--accent); color: var(--on-accent); font-weight: 600; }
-  .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .seg input:focus-visible + span { outline: 2px solid var(--accent); }
 
-  [role="switch"] { appearance: none; position: relative; flex: none; width: 36px; height: 20px; margin: 0; border-radius: 10px; background: var(--well); border: 1px solid var(--dim); cursor: pointer; transition: background-color .15s; }
-  [role="switch"]::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--dim); transition: translate .22s var(--spring), width .12s, background-color .15s; }
-  [role="switch"]:checked { background: var(--accent); border-color: var(--accent); }
-  [role="switch"]:checked::before { translate: 16px; background: var(--on-accent); }
-  [role="switch"]:active::before { width: 16px; }
-  [role="switch"]:checked:active::before { translate: 12px; }
-
-  .num { width: 88px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--dim); background: var(--well); text-align: right; font-variant-numeric: tabular-nums; }
+  .num { width: 88px; padding: 4px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); text-align: right; font-variant-numeric: tabular-nums; }
 
   .swatches { display: flex; gap: 8px; }
-  .swatches input { appearance: none; transition: box-shadow .18s var(--spring), scale .14s var(--spring); width: 22px; height: 22px; margin: 0; border-radius: 50%; background: var(--c); cursor: pointer; }
-  .swatches input:hover { scale: 1.15; }
-  .swatches input:checked { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ink); }
+  .swatches input { appearance: none; width: 20px; height: 20px; margin: 0; border-radius: 50%; background: var(--c); cursor: pointer; }
+  .swatches input:checked { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink); }
   .swatches input:focus-visible { outline-offset: 5px; }
   .cyan { --c: light-dark(#006f88, #22ccf2); }
   .green { --c: light-dark(#1c7340, #5cd98d); }

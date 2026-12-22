@@ -23,4 +23,9 @@ export type Settings = {
   auto_hide: boolean;
   autostart: boolean;
   animations: boolean;
+  language: "system" | "en" | "de";
+  receive: boolean;
 };
+
+// `device`: who is mirroring to this PC. `error`: a backend code.
+export type ReceiveStatus = { name: string; device: string | null; error: string | null };

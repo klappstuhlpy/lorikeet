@@ -25,7 +25,7 @@
   "status.ready": "Bereit zum Teilen",
   "status.stats": "{fps} fps, bis {mbit} Mbit/s",
   "transport.start": "Starten",
-  "transport.startOn": "Auf {name} starten",
+  "transport.startOn": "Starten: {name}",
   "transport.stop": "Beenden",
   "transport.pause": "Anhalten",
   "transport.resume": "Fortsetzen",

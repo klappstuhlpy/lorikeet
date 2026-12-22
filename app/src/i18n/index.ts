@@ -34,3 +34,10 @@ export const active = derived(locale, (l) =>
   resolveLocale(l === "system" ? (globalThis.navigator?.language ?? "en") : l),
 );
 export const t = derived(active, (lang) => (key: string, params?: Params) => translate(CATALOGS[lang], lang, key, params));
+
+/** The backend reports `code` or `code:detail`. Anything unknown keeps its raw text as detail. */
+export function explain(tr: (key: string) => string, error: string): { text: string; detail: string } {
+  const [code] = error.split(":", 1);
+  if (`error.${code}` in en) return { text: tr(`error.${code}`), detail: error.slice(code.length + 1) };
+  return { text: tr("error.unknown"), detail: error };
+}
