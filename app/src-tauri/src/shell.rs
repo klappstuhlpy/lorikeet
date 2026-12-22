@@ -407,7 +407,7 @@ async fn set_settings(
         set_autostart(settings.autostart).map_err(|e| format!("autostart_failed:{e}"))?;
     }
     let saved = c.set_settings(settings)?;
-    receive::apply(&app, saved.receive).await;
+    receive::apply(&app).await;
     Ok(saved)
 }
 
@@ -559,7 +559,7 @@ pub fn run() {
             app.manage(Receive::default());
             if app.state::<C>().settings().receive {
                 let h = app.handle().clone();
-                tauri::async_runtime::spawn(async move { receive::apply(&h, true).await });
+                tauri::async_runtime::spawn(async move { receive::apply(&h).await });
             }
             let quit = MenuItem::with_id(app, "quit", "Quit Lorikeet", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")

@@ -125,3 +125,23 @@ async fn garbage_closes_the_connection_without_harm() {
     }
     assert_eq!(phone(port).await.request("OPTIONS", "*", b"").await.0, 200);
 }
+
+/// Each SETUP opens sockets; a sender must not be able to open them without end.
+#[tokio::test]
+async fn repeated_setup_is_cut_off() {
+    let (port, _events, _server) = start().await;
+    let mut p = phone(port).await;
+    assert_eq!(first_setup(&mut p).await, 200);
+    let mut stream = plist::Dictionary::new();
+    stream.insert("type".into(), Value::Integer(96.into()));
+    let body = dict(vec![(
+        "streams",
+        Value::Array(vec![Value::Dictionary(stream)]),
+    )]);
+    for _ in 0..20 {
+        if p.request("SETUP", "rtsp://x/1", &body).await.0 != 200 {
+            return;
+        }
+    }
+    panic!("no limit");
+}

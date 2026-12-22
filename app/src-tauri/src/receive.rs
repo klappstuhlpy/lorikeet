@@ -9,6 +9,9 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::net::TcpListener;
 
+use crate::shell::Real;
+use crate::Controller;
+
 const VIEWER: &str = "viewer";
 /// Frames held while the viewer is still loading (about half a minute).
 const BACKLOG: usize = 900;
@@ -50,7 +53,11 @@ impl Inner {
 }
 
 #[derive(Default)]
-pub struct Receive(Mutex<Inner>);
+pub struct Receive {
+    inner: Mutex<Inner>,
+    /// One `apply` at a time, so switching off cannot overtake a start in progress.
+    switching: tokio::sync::Mutex<()>,
+}
 
 fn pc_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Lorikeet".into())
@@ -58,7 +65,7 @@ fn pc_name() -> String {
 
 impl Receive {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn status(&self) -> ReceiveStatus {
@@ -178,9 +185,11 @@ async fn start(app: &AppHandle) -> Result<(Server, Advert), String> {
     Ok((server, advert))
 }
 
-/// Brings the receiver in line with the setting.
-pub async fn apply(app: &AppHandle, on: bool) {
+/// Brings the receiver in line with the setting, as it is once it is our turn.
+pub async fn apply(app: &AppHandle) {
     let state = app.state::<Receive>();
+    let _turn = state.switching.lock().await;
+    let on = app.state::<Controller<Real>>().settings().receive;
     let running = state.lock().running.is_some();
     if on && !running {
         let res = start(app).await;

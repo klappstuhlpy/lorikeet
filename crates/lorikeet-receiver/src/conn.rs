@@ -24,6 +24,8 @@ const IDLE: Duration = Duration::from_secs(60);
 const MAX_PACKET: usize = 8 * 1024 * 1024;
 const MIRROR: u64 = 110;
 const AUDIO: u64 = 96;
+/// Media sockets per connection: timing, video and audio, with room for renegotiation.
+const MAX_MEDIA: usize = 12;
 
 /// The second half of pair-verify.
 struct Verify {
@@ -298,6 +300,10 @@ impl Conn {
         let Ok(req) = plist::from_bytes::<Dictionary>(body) else {
             return Reply::status("400 Bad Request");
         };
+        while self.media.try_join_next().is_some() {}
+        if self.media.len() >= MAX_MEDIA {
+            return Reply::status("453 Not Enough Bandwidth");
+        }
         let mut out = Dictionary::new();
         if let Some(ekey) = req.get("ekey").and_then(Value::as_data) {
             let Some(Ok(raw)) = self.fp.as_ref().map(|s| fp::decrypt_stream_key(s, ekey)) else {
