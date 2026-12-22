@@ -56,6 +56,14 @@ The TV forgot this PC (reset, or removed under its AirPlay settings), or the sto
 
 The TV went to sleep, left the network, or ended the session. Lorikeet notices within about 4 s. The CLI exits with code 2; in the popup, pick the device again.
 
+## The iPhone does not list this PC, or cannot connect
+
+These causes are expected from the code; receiving has not been tried with a real iPhone yet.
+
+- **Receive** must be on, and the phone and PC on the same network (not a guest Wi-Fi).
+- Windows Firewall must allow Lorikeet on private networks, and the network must be set to private.
+- If the picture stays black or the phone gives up after a few seconds, run Lorikeet again and note what the Receive tab says.
+
 ## Still stuck
 
 Open an issue (once the project is public) with the `-v` log, Windows version, GPU, Apple TV model and tvOS version. Remove IP addresses and device ids first.

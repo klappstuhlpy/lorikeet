@@ -1,16 +1,18 @@
 # Usage
 
-The GUI described here has not yet been run against a real TV; the CLI has. Where a sentence comes from reading the code rather than from using it, it says so.
+The sending GUI described here has not yet been run against a real TV; the CLI has. Receiving has not been tried with a real iPhone or iPad. Where a sentence comes from reading the code rather than from using it, it says so.
 
 ## Tray app
 
-Lorikeet starts hidden in the system tray. Left-click the icon to open the popup above it; click again, or click elsewhere (see "Hide when I click elsewhere"), to close it. Right-click shows a menu with **Quit Lorikeet**, which tears down a running session first. The tray icon is white when idle and cyan while streaming.
+Lorikeet starts hidden in the system tray. Left-click the icon to open the popup above it; click again, or click elsewhere (see "Hide when I click elsewhere"), to close it. Right-click shows a menu with **Open Lorikeet** and **Quit Lorikeet**, which tears down a running session first. The tray icon is white when idle and cyan while streaming.
+
+The popup has two tabs, **Send** (your screen to an Apple TV) and **Receive** (an iPhone or iPad to this PC).
 
 **Header.** The logo is the status light: dim waves when idle, animated while connecting, fully lit while the TV shows the picture. Next to it: what is shared and a status line.
 
-**Transport row.** Start or Stop; Pause/Resume (frozen picture, silent audio, session stays up); show mouse pointer; share audio. Below it, a volume slider and mute for the sound on the TV.
+**Bottom bar.** Start or Stop; Pause/Resume (frozen picture, silent audio, session stays up); show mouse pointer; share audio. Below it, a volume slider and mute for the sound on the TV.
 
-**From** (what to share)
+**Share** (what to send)
 
 | Row | Meaning |
 |---|---|
@@ -21,9 +23,18 @@ Lorikeet starts hidden in the system tray. Left-click the icon to open the popup
 
 Changing the source while streaming switches inside the same AirPlay session. If the new source cannot be captured, the old one keeps running and the reason is shown. If a shared window is closed or a display is unplugged, the session ends with a message. A chosen window is not remembered across restarts (window handles are not stable); Lorikeet falls back to Display 1.
 
-**To** (where to send): Apple TVs found by mDNS, each marked Paired, Needs PIN, or Connected. The refresh button rescans. Choosing an unpaired TV makes it show a PIN; type the 4 digits and press Pair. If the TV asks again, the dialog says so, enter the new code. Pairing succeeds once, then later starts need no PIN.
+**Devices** (where to send): Apple TVs found by mDNS, each marked Paired, Needs PIN, or Connected. The refresh button rescans. Choosing an unpaired TV makes it show a PIN; type the 4 digits and press Pair. If the TV asks again, the dialog says so, enter the new code. Pairing succeeds once, then later starts need no PIN.
 
-**Footer.** Shows the configured fps and bitrate while streaming (targets, not measurements), and the settings button.
+While streaming, the bottom bar shows the configured fps and bitrate (targets, not measurements). The settings button is at the top right.
+
+## Receiving from an iPhone or iPad
+
+1. Open the **Receive** tab and switch **Receive from iPhone and iPad** on. It is off by default and stays on across restarts until you switch it off.
+2. If Windows asks about the firewall, allow Lorikeet on private networks.
+3. On the iPhone or iPad, open Control Center, tap **Screen Mirroring** and choose this PC's name.
+4. A window opens with the picture. Double-click or press F for full screen, Esc to leave it. Closing the window, or **Disconnect**, ends the mirroring.
+
+Limits: **no sound** yet, one device at a time, H.264 only, and videos from apps that refuse screen mirroring stay black. There is no PIN: while it is on, anyone on your network can mirror to this PC. Connections from outside the local network are refused.
 
 ## Settings
 
@@ -38,6 +49,8 @@ All settings are saved to `settings.json` in the app config folder (Tauri's `app
 | Show mouse pointer | on | live |
 | Volume / mute | 100 / off | live |
 | Remember last source and device | on (a remembered window is never restored) | |
+| Language | System (default), English, Deutsch | live |
+| Receive from iPhone and iPad | off (Receive tab) | live |
 | Theme | System (default), Light, Dark | live |
 | Accent colour | cyan, green, violet, coral, amber | live |
 | Spacing | Comfortable (default), Compact | live |

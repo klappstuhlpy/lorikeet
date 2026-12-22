@@ -14,7 +14,12 @@ projects below. Their copyright and licence terms continue to apply to the deriv
   Vahae-Herttua and others. The FairPlay code descends from this lineage via
   doubletake and RustPlay; see https://github.com/FDH2/UxPlay for the original notices.
 
+- UxPlay (GPL-3.0), https://github.com/FDH2/UxPlay. Reference for the receiver (handshake,
+  mDNS records, stream framing); crates/lorikeet-fairplay/src/replies.bin holds its FairPlay
+  reply table, and the playfair code produced tests/playfair_vectors.txt.
+
 Files influenced:
+- crates/lorikeet-receiver/        (UxPlay)
 - crates/lorikeet-fairplay/        (whole crate: doubletake, playfair lineage)
 - crates/lorikeet-airplay/src/hap.rs, session.rs, timing.rs, control.rs, keys.rs,
   mirror_packet.rs                 (doubletake, RustPlay)

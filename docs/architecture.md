@@ -38,6 +38,10 @@ Session::send_audio ──UDP RTP──► Apple TV ◄────────�
 - Loopback delivers nothing during silence, so silence is inserted when audio runs 100 ms behind. Buffered audio beyond 0.5 s is dropped rather than drifting.
 - `Controls` (atomics) carry pause and volume; pause repeats the last frame and mutes. A `NewSource` channel swaps the capture stream live; sources must live on the encoder's D3D11 device, and other sizes are letterboxed.
 
+## Receiving
+
+`lorikeet-receiver` is the other direction: mDNS announcement, an RTSP server (legacy pair-verify, FairPlay v3, SETUP), NTP timing and the AES-CTR H.264 data channel. The app (`src-tauri/src/receive.rs`) passes the access units unchanged to a second window (`Viewer.svelte`), where WebView2's WebCodecs decodes them. To try the window without an iPhone: `cargo run -p lorikeet-receiver --example fake_iphone -- <port>` (`lorikeet list` shows the port).
+
 ## State machine (app)
 
 `Controller` in `app/src-tauri/src/lib.rs` is generic over a `Backend` trait (discover, paired, pair, mirror), so tests run it against fakes. States, emitted as the `mirror-state` event:

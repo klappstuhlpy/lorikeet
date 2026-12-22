@@ -2,12 +2,14 @@
 
 <h1 align="center">Lorikeet</h1>
 
-<p align="center">Mirror your Windows screen, one window, or just the sound to an Apple TV.<br>
+<p align="center">Mirror your Windows screen, one window, or just the sound to an Apple TV,<br>
+or mirror an iPhone or iPad to your PC. <a href="README.de.md">Deutsch</a><br>
 Free, open source, no account, no telemetry.</p>
 
 > **Status: early, pre-release.**
 > - **Verified on hardware:** the command-line tool against one Apple TV 4K on tvOS 27.2.1: PIN pairing, FairPlay, ChaCha20-Poly1305 video, ALAC audio, about 1 s latency.
 > - **Not yet run on hardware or CI:** the tray app (displays, application windows, audio only, pause, volume, settings), the installers, and the GitHub Actions workflow. The code and its tests are there; nobody has used the GUI against a real TV yet.
+> - **Receiving from iPhone/iPad:** checked with a stand-in sender only (video shows in the real app); no real iPhone or iPad yet. No sound.
 > - **Planned only:** Extend Desktop, media/DLNA, Google Cast, Miracast handoff.
 >
 > Nothing is published yet; the repository is local. See [docs/compatibility.md](docs/compatibility.md).
@@ -22,7 +24,8 @@ Lorikeet is a GPL-3.0-or-later alternative to AirParrot, written in Rust with a 
 | PIN pairing, credentials kept in Windows Credential Manager | Switch source while streaming, without reconnecting | Media files / DLNA |
 | Mirror a monitor at up to 1080p, 30 or 60 fps | Pause, volume, mute, mouse pointer on/off | Google Cast |
 | System audio (WASAPI loopback, ALAC) | Quality presets, manual bitrate, theme, accent, start with Windows | Miracast handoff |
-| Hardware H.264 encode (GPU), software fallback | | German UI ([i18n plan](docs/superpowers/plans/2026-12-21-i18n.md)) |
+| Hardware H.264 encode (GPU), software fallback | English and German UI ([translating](docs/translating.md)) | |
+| | Receive screen mirroring from iPhone and iPad (video only) | Sound when receiving |
 
 60 fps and the 16 Mbit/s "high" preset have not been tried on a TV either.
 
@@ -46,8 +49,10 @@ Requirements as far as the code is concerned:
 ### Tray app
 
 1. Start Lorikeet. It lives in the system tray; left-click the icon to open the popup.
-2. Under **To**, pick your Apple TV. First time: enter the 4-digit PIN the TV shows.
-3. Under **From**, pick a display, an application, or Audio only, then press **Start**.
+2. Under **Devices**, pick your Apple TV. First time: enter the 4-digit PIN the TV shows.
+3. Under **Share**, pick a display, an application, or Audio only, then press **Start**.
+
+The other way round: open the **Receive** tab, switch it on, and pick the PC under Screen Mirroring on your iPhone.
 
 Details: [docs/usage.md](docs/usage.md).
 
@@ -91,7 +96,7 @@ Frames stay on the GPU until they are encoded. Every source is letterboxed into 
 ## Privacy and security
 
 - Pairing credentials are stored in the Windows Credential Manager (service `lorikeet`), one entry per TV. Settings are a small JSON file in the app config folder and contain no secrets.
-- No telemetry, no update check, no analytics. The only traffic is mDNS discovery and the AirPlay connection to the TV you choose. This is by design and checked by searching the sources and manifests for HTTP clients and updater plugins (none); it is not independently audited.
+- No telemetry, no update check, no analytics. The only traffic is mDNS discovery, the AirPlay connection to the TV you choose and, only while Receive is on, incoming connections from your local network. This is by design and checked by searching the sources and manifests for HTTP clients and updater plugins (none); it is not independently audited.
 - Network parsers return errors instead of panicking and have fuzz targets. The protocol code is largely derived from projects whose authors say it was LLM-written; treat Lorikeet as unreviewed software.
 - PINs and keys are not logged.
 
@@ -110,7 +115,7 @@ Frames stay on the GPU until they are encoded. Every source is letterboxed into 
 ## Roadmap
 
 1. Run the GUI, installer and CI on real machines; fix what turns up. Add screenshots.
-2. German translation and a language setting ([plan](docs/superpowers/plans/2026-12-21-i18n.md)), then `README.de.md`.
+2. Try receiving with real iPhones and iPads, then add sound (AAC-ELD).
 3. Test more Apple TV models, and AirShow/UxPlay as receivers.
 4. Later, each its own plan: Extend Desktop, media/DLNA, Google Cast, Miracast handoff.
 
