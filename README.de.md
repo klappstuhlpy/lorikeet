@@ -1,4 +1,4 @@
-<p align="center"><img src="logo_cyan.png" width="160" alt="Lorikeet-Logo"></p>
+<p align="center"><img src="assets/logo_cyan.png" width="160" alt="Lorikeet-Logo"></p>
 
 <h1 align="center">Lorikeet</h1>
 
