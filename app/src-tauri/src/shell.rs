@@ -20,12 +20,17 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{mpsc, oneshot};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
 };
+use windows_core::Interface;
 
 use crate::receive::{self, Receive, ReceiveStatus};
 use crate::vdisplay;
@@ -413,6 +418,36 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 type C = Controller<Real>;
 
+/// Asks WebView2 to give memory back while the popup is hidden. A hint only: the page keeps
+/// running, and an older runtime without the interface is left as it is.
+fn low_memory(w: &WebviewWindow, low: bool) {
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    let _ = w.with_webview(move |v| {
+        // SAFETY: COM calls on the live webview, on the thread that owns it.
+        let _ = unsafe {
+            v.controller()
+                .CoreWebView2()
+                .and_then(|c| c.cast::<ICoreWebView2_19>())
+                .and_then(|c| c.SetMemoryUsageTargetLevel(level))
+        };
+    });
+}
+
+fn open_popup(w: &WebviewWindow) {
+    low_memory(w, false);
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+fn hide_popup(w: &WebviewWindow) {
+    let _ = w.hide();
+    low_memory(w, true);
+}
+
 /// When the popup last hid because it lost focus: the click on the tray icon that caused it
 /// must not re-open it.
 static LAST_BLUR_HIDE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -729,8 +764,7 @@ pub fn run() {
                 .on_menu_event(|app, e| {
                     if e.id() == "open" {
                         if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                            open_popup(&w);
                         }
                     } else if e.id() == "quit" {
                         // TEARDOWN first so the TV does not hang on a frozen picture.
@@ -752,7 +786,7 @@ pub fn run() {
                             return;
                         };
                         if w.is_visible().unwrap_or(false) {
-                            let _ = w.hide();
+                            hide_popup(&w);
                             return;
                         }
                         let blurred = LAST_BLUR_HIDE
@@ -772,12 +806,12 @@ pub fn run() {
                         let x = (pos.x + size.width / 2.0 - f64::from(win.width) / 2.0).max(0.0);
                         let y = (pos.y - f64::from(win.height) - 8.0).max(0.0);
                         let _ = w.set_position(PhysicalPosition::new(x as i32, y as i32));
-                        let _ = w.show();
-                        let _ = w.set_focus();
+                        open_popup(&w);
                     }
                 })
                 .build(app)?;
             if let Some(w) = app.get_webview_window("main") {
+                low_memory(&w, true); // starts hidden
                 let w2 = w.clone();
                 w.on_window_event(move |e| {
                     if let WindowEvent::Focused(false) = e {
@@ -786,7 +820,7 @@ pub fn run() {
                         }
                         *LAST_BLUR_HIDE.lock().unwrap_or_else(|p| p.into_inner()) =
                             Some(Instant::now());
-                        let _ = w2.hide();
+                        hide_popup(&w2);
                     }
                 });
             }
