@@ -34,6 +34,10 @@
     "publisher": "Lorikeet",
     "shortDescription": "Mirror your screen to an Apple TV",
     "license": "GPL-3.0-or-later",
-    "licenseFile": "../../LICENSE"
+    "licenseFile": "../../LICENSE",
+    "windows": {
+      "nsis": { "languages": ["English", "German"], "displayLanguageSelector": true },
+      "wix": { "language": ["en-US", "de-DE"] }
+    }
   }
 }
