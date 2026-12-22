@@ -74,10 +74,10 @@ impl Backend for Fake {
         loop {
             tokio::select! {
                 _ = &mut stop => return Ok(()),
-                _ = &mut end => return Err("receiver disconnected".into()),
+                _ = &mut end => return Err("receiver_disconnected".into()),
                 Some(l) = job.live.recv() => match l {
                     Live::Source(Source::Window { id: 666 }, done) => {
-                        let _ = done.send(Err("that window is no longer open".into()));
+                        let _ = done.send(Err("window_closed".into()));
                     }
                     Live::Source(s, done) => {
                         self.seen.lock().unwrap().push(format!("switch {s:?}"));
@@ -143,7 +143,7 @@ async fn wrong_pin_is_an_error_and_retry_works() {
     c.start_mirror("AA", None).await.unwrap();
     wait(&c, "needs-pin").await;
     c.start_mirror("AA", Some("0000".into())).await.unwrap();
-    wait(&c, "error:Wrong PIN").await;
+    wait(&c, "error:wrong_pin").await;
     assert!(!c.backend().paired("AA"), "nothing stored");
     c.start_mirror("AA", None).await.unwrap();
     wait(&c, "needs-pin").await;
@@ -188,7 +188,7 @@ async fn vanishing_receiver_becomes_an_error() {
         ..Fake::default()
     });
     c.start_mirror("AA", None).await.unwrap();
-    wait(&c, "error:receiver disconnected").await;
+    wait(&c, "error:receiver_disconnected").await;
 }
 
 #[tokio::test]
@@ -362,7 +362,7 @@ async fn source_and_cursor_change_within_the_running_session() {
     c.set_source(Source::Window { id: 7 }).await.unwrap();
     assert_eq!(wait_info(&infos, 2).await.source, "Window { id: 7 }");
     let err = c.set_source(Source::Window { id: 666 }).await.unwrap_err();
-    assert!(err.contains("no longer open"));
+    assert!(err == "window_closed");
     assert_eq!(c.source(), Source::Window { id: 7 }, "the old source stays");
     assert_eq!(c.state(), "streaming");
     let show_cursor = false;
@@ -477,4 +477,39 @@ fn auto_bitrate_follows_quality_and_fps() {
     assert_eq!((s.size(), s.effective_kbps()), ((1280, 720), 6000));
     s.bitrate_kbps = Some(5000);
     assert_eq!(s.effective_kbps(), 5000);
+}
+
+/// The UI translates these; a sentence here would reach the user untranslated.
+#[tokio::test]
+async fn refused_commands_answer_with_codes() {
+    let (c, _) = ctl(Fake::default());
+    assert_eq!(c.pause_mirror(true).unwrap_err(), "not_mirroring");
+    c.start_mirror("AA", None).await.unwrap();
+    wait(&c, "needs-pin").await;
+    assert_eq!(c.start_mirror("BB", None).await.unwrap_err(), "pin_pending");
+    c.start_mirror("AA", Some("1234".into())).await.unwrap();
+    wait(&c, "streaming").await;
+    assert_eq!(
+        c.start_mirror("AA", None).await.unwrap_err(),
+        "already_mirroring"
+    );
+}
+
+#[test]
+fn language_setting_survives_and_tolerates_unknown_values() {
+    use app_lib::settings::Language;
+    let f = TmpFile::new("language");
+    let s = Settings {
+        language: Language::De,
+        ..Settings::default()
+    };
+    s.save(&f.0).unwrap();
+    assert_eq!(Settings::load(&f.0).language, Language::De);
+    std::fs::write(&f.0, r#"{"schema": 1, "language": "tlh", "volume": 5}"#).unwrap();
+    let s = Settings::load(&f.0);
+    assert_eq!(
+        (s.language, s.volume),
+        (Language::System, 5),
+        "only the language is reset"
+    );
 }

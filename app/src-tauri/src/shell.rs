@@ -55,8 +55,8 @@ impl Real {
         }
         let found = lorikeet_discovery::discover(DISCOVERY)
             .await
-            .map_err(|e| format!("discovery failed: {e}"))?;
-        by_id(&found, id).ok_or_else(|| "receiver not found".to_string())
+            .map_err(|e| format!("unknown:{e}"))?;
+        by_id(&found, id).ok_or_else(|| "receiver_not_found".to_string())
     }
 }
 
@@ -102,21 +102,19 @@ impl Backend for Real {
                 store.forget(&r.id);
                 store.save(&c);
                 if store.load(&r.id).is_none() {
-                    return Err(Fail::Other(
-                        "could not store credentials in Windows Credential Manager".into(),
-                    ));
+                    return Err(Fail::Other("credentials_store_failed".into()));
                 }
                 Ok(())
             }
             Err(AirPlayError::Pairing(PairError::BadPin)) => Err(Fail::BadPin),
             Err(AirPlayError::Cancelled) => Err(Fail::Cancelled),
-            Err(e) => Err(Fail::Other(e.to_string())),
+            Err(e) => Err(Fail::Other(format!("unknown:{e}"))),
         }
     }
 
     async fn mirror(&self, id: &str, job: Job, stop: oneshot::Receiver<()>) -> Result<(), String> {
         let r = self.lookup(id).await?;
-        let creds = KeyringStore.load(&r.id).ok_or("not paired")?;
+        let creds = KeyringStore.load(&r.id).ok_or("not_paired")?;
         let Job {
             source,
             settings,
@@ -139,7 +137,7 @@ impl Backend for Real {
             fps: opts.fps,
             bitrate_kbps: opts.bitrate_kbps,
         })
-        .map_err(|e| format!("video encoder: {e}"))?;
+        .map_err(|e| format!("encoder_failed:{e}"))?;
         let device = encoder.device().clone();
         let mut cursor = settings.show_cursor;
         let o = open(&source, &settings, cursor, &device).await?;
@@ -196,19 +194,21 @@ impl Backend for Real {
             SendError::AirPlay(AirPlayError::Pairing(PairError::NotPaired)) => {
                 // The receiver forgot us: drop our copy so the next click asks for a PIN.
                 KeyringStore.forget(&r.id);
-                "pairing no longer accepted; pair again".to_string()
+                "not_paired".to_string()
             }
             SendError::AirPlay(AirPlayError::Pairing(PairError::Unauthenticated(_))) => {
-                "pairing no longer accepted; pair again".to_string()
+                "not_paired".to_string()
             }
             SendError::CaptureEnded => match &*lock(&current) {
                 (_, Feed::Capture(c)) if c.last_error().is_some() => {
-                    format!("screen capture: {}", c.last_error().expect("just checked"))
+                    format!("capture_failed:{}", c.last_error().expect("just checked"))
                 }
-                (Source::Window { .. }, _) => "The shared window was closed".to_string(),
-                _ => "The shared display was disconnected".to_string(),
+                (Source::Window { .. }, _) => "window_closed".to_string(),
+                _ => "display_disconnected".to_string(),
             },
-            e => e.to_string(),
+            SendError::Disconnected(d) => format!("receiver_disconnected:{d}"),
+            SendError::Encode(e) => format!("encoder_failed:{e}"),
+            e => format!("unknown:{e}"),
         })
     }
 }
@@ -245,7 +245,7 @@ async fn open(
     let (target, label) = match source {
         Source::Audio => {
             let (w, h) = s.size();
-            let first = Frame::black(device, w, h).map_err(|e| e.to_string())?;
+            let first = Frame::black(device, w, h).map_err(|e| format!("capture_failed:{e}"))?;
             let (tx, frames) = mpsc::channel(1);
             return Ok(Opened {
                 first,
@@ -259,18 +259,18 @@ async fn open(
             let w = lorikeet_capture::window_list()
                 .into_iter()
                 .find(|w| w.hwnd == *id)
-                .ok_or("That window is no longer open")?;
+                .ok_or("window_closed")?;
             if w.minimized {
-                return Err("That window is minimised. Restore it first".into());
+                return Err("window_minimized".into());
             }
             (Target::Window(*id), w.title)
         }
     };
     let (capturer, mut frames) = Capturer::start_on(target, s.fps, cursor, Some(device))
-        .map_err(|e| format!("screen capture: {e}"))?;
+        .map_err(|e| format!("capture_failed:{e}"))?;
     let first = match tokio::time::timeout(Duration::from_secs(5), frames.recv()).await {
         Ok(Some(f)) => f,
-        _ => return Err("screen capture delivered no frame".into()),
+        _ => return Err("capture_failed:no frame".into()),
     };
     Ok(Opened {
         info: info(label, first.width, first.height),
@@ -398,7 +398,7 @@ fn get_settings(c: State<'_, C>) -> Settings {
 #[tauri::command]
 async fn set_settings(c: State<'_, C>, settings: Settings) -> Result<Settings, String> {
     if settings.autostart != c.settings().autostart {
-        set_autostart(settings.autostart).map_err(|e| format!("could not change startup: {e}"))?;
+        set_autostart(settings.autostart).map_err(|e| format!("autostart_failed:{e}"))?;
     }
     c.set_settings(settings)
 }
@@ -459,6 +459,26 @@ fn set_monitor(c: State<'_, C>, index: usize) {
     c.set_monitor(index);
 }
 
+/// Tray tooltip and menu in the UI's language; English until the popup first loads.
+#[tauri::command]
+fn set_tray_labels(
+    app: tauri::AppHandle,
+    open: String,
+    quit: String,
+    tooltip: String,
+) -> Result<(), String> {
+    let set = || -> tauri::Result<()> {
+        let Some(tray) = app.tray_by_id("main") else {
+            return Ok(());
+        };
+        let open = MenuItem::with_id(&app, "open", open, true, None::<&str>)?;
+        let quit = MenuItem::with_id(&app, "quit", quit, true, None::<&str>)?;
+        tray.set_menu(Some(Menu::with_items(&app, &[&open, &quit])?))?;
+        tray.set_tooltip(Some(tooltip))
+    };
+    set().map_err(|e| format!("unknown:{e}"))
+}
+
 #[tauri::command]
 fn current_state(c: State<'_, C>) -> String {
     c.state()
@@ -482,7 +502,8 @@ pub fn run() {
             get_settings,
             set_settings,
             fit_height,
-            current_state
+            current_state,
+            set_tray_labels
         ])
         .setup(move |app| {
             let h = app.handle().clone();
@@ -507,14 +528,20 @@ pub fn run() {
                     let _ = h2.emit("mirror-info", i);
                 },
             ));
+            let open = MenuItem::with_id(app, "open", "Open Lorikeet", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Lorikeet", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")
                 .icon(idle)
                 .tooltip("Lorikeet")
-                .menu(&Menu::with_items(app, &[&quit])?)
+                .menu(&Menu::with_items(app, &[&open, &quit])?)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| {
-                    if e.id() == "quit" {
+                    if e.id() == "open" {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    } else if e.id() == "quit" {
                         // TEARDOWN first so the TV does not hang on a frozen picture.
                         tauri::async_runtime::block_on(app.state::<C>().stop_mirror());
                         app.exit(0);

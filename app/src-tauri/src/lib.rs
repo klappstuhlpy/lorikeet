@@ -168,7 +168,7 @@ impl<B> Shared<B> {
             Some(f) => i
                 .settings
                 .save(f)
-                .map_err(|e| format!("could not save settings: {e}")),
+                .map_err(|e| format!("settings_save_failed:{e}")),
             None => Ok(()),
         }
     }
@@ -196,6 +196,7 @@ pub struct Controller<B> {
 }
 
 impl<B: Backend> Controller<B> {
+    /// Failures travel as `code` or `code:detail`; the UI translates the code.
     /// `emit` is called with every new state (`mirror-state` event payload).
     pub fn new(backend: B, emit: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Self::with_settings(backend, None, emit, |_| {})
@@ -288,7 +289,7 @@ impl<B: Backend> Controller<B> {
     pub fn pause_mirror(&self, on: bool) -> Result<(), String> {
         let mut i = self.s.lock();
         if i.state != "streaming" {
-            return Err("nothing is being mirrored".into());
+            return Err("not_mirroring".into());
         }
         self.s.controls.set_paused(on);
         if let Some(info) = i.info.clone() {
@@ -347,7 +348,7 @@ impl<B: Backend> Controller<B> {
         let mut i = s.lock();
         if i.state == "needs-pin" {
             if i.pending != id {
-                return Err("another device is waiting for its PIN".into());
+                return Err("pin_pending".into());
             }
             if let (Some(p), Some(tx)) = (pin, &i.pin_tx) {
                 let _ = tx.send(p);
@@ -356,7 +357,7 @@ impl<B: Backend> Controller<B> {
             return Ok(());
         }
         if i.state == "connecting" || i.state == "streaming" {
-            return Err("already mirroring".into());
+            return Err("already_mirroring".into());
         }
         i.gen += 1;
         let gen = i.gen;
@@ -420,7 +421,7 @@ async fn run<B: Backend>(
         };
         match s.backend.pair(&id, pins).await {
             Ok(()) => s.set(gen, "connecting"),
-            Err(Fail::BadPin) => return s.set(gen, "error:Wrong PIN"),
+            Err(Fail::BadPin) => return s.set(gen, "error:wrong_pin"),
             Err(Fail::Cancelled) => return s.set(gen, "idle"),
             Err(Fail::Other(m)) => return s.set(gen, &format!("error:{m}")),
         }

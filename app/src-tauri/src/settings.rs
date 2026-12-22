@@ -52,6 +52,26 @@ pub enum Density {
     Compact,
 }
 
+/// UI language. A value this version does not know means "follow Windows".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", from = "String")]
+pub enum Language {
+    #[default]
+    System,
+    En,
+    De,
+}
+
+impl From<String> for Language {
+    fn from(s: String) -> Self {
+        match s.as_str() {
+            "en" => Language::En,
+            "de" => Language::De,
+            _ => Language::System,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -74,6 +94,7 @@ pub struct Settings {
     pub auto_hide: bool,
     pub autostart: bool,
     pub animations: bool,
+    pub language: Language,
 }
 
 impl Default for Settings {
@@ -96,6 +117,7 @@ impl Default for Settings {
             auto_hide: true,
             autostart: false,
             animations: true,
+            language: Language::default(),
         }
     }
 }
