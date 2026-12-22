@@ -145,3 +145,25 @@ async fn repeated_setup_is_cut_off() {
     }
     panic!("no limit");
 }
+
+#[tokio::test]
+async fn only_the_mirroring_phone_sets_the_volume() {
+    let (port, mut events, _server) = start().await;
+    let mut owner = phone(port).await;
+    let _data = start_mirroring(&mut owner, "Owner").await;
+
+    let mut stranger = phone(port).await;
+    let (s, _) = stranger
+        .request("SET_PARAMETER", "rtsp://x", b"volume: -144\r\n")
+        .await;
+    assert_eq!(s, 200);
+    owner
+        .request("SET_PARAMETER", "rtsp://x", b"volume: -20\r\n")
+        .await;
+    loop {
+        if let Event::Volume(gain) = next(&mut events).await {
+            assert!((gain - 0.1).abs() < 1e-6, "{gain}");
+            break;
+        }
+    }
+}

@@ -158,7 +158,10 @@ impl Conn {
                 ..Reply::ok()
             },
             ("SET_PARAMETER", _) => {
-                self.volume(&req.body);
+                // Only the phone that is mirroring; anyone else on the network is ignored.
+                if self.slot.is_some() {
+                    self.volume(&req.body);
+                }
                 Reply::ok()
             }
             ("FLUSH", _) | ("POST", "/feedback" | "/audioMode") => Reply::ok(),
