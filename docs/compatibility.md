@@ -11,6 +11,6 @@
 
 - About 1 s end-to-end latency.
 - Video is capped at 1080p.
-- Extend desktop only with a third-party virtual display driver (see usage).
+- Extend desktop needs the bundled third-party display driver (x64 only).
 - The tray GUI has not been hardware-verified; the CLI path is what was tested.
 - The installer has not been tried on a clean Windows VM (tray, firewall prompt unverified).

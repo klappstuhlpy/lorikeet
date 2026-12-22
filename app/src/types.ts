@@ -1,8 +1,8 @@
 // Mirrors the serde types in src-tauri/src (settings.rs, lib.rs, shell.rs).
-export type Source = { kind: "display"; index: number } | { kind: "window"; id: number } | { kind: "audio" } | { kind: "file"; path: string };
+export type Source = { kind: "display"; index: number } | { kind: "window"; id: number } | { kind: "audio" } | { kind: "extend" } | { kind: "file"; path: string };
 export type Display = { index: number; width: number; height: number; primary: boolean; virtual_display: boolean };
 export type AppWindow = { id: number; title: string; exe: string; minimized: boolean };
-export type Sources = { displays: Display[]; windows: AppWindow[]; current: Source };
+export type Sources = { displays: Display[]; windows: AppWindow[]; current: Source; extend_ready: boolean };
 export type Receiver = { id: string; name: string; model: string; paired: boolean };
 export type Info = { source: string; width: number; height: number; fps: number; bitrate_kbps: number; paused: boolean };
 export type Settings = {

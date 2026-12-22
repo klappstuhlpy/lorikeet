@@ -36,8 +36,9 @@
     "shortDescription": "Mirror your screen to an Apple TV",
     "license": "GPL-3.0-or-later",
     "licenseFile": "../../LICENSE",
+    "resources": { "driver/*": "driver/" },
     "windows": {
-      "nsis": { "languages": ["English", "German"], "displayLanguageSelector": true },
+      "nsis": { "languages": ["English", "German"], "displayLanguageSelector": true, "installerHooks": "installer-hooks.nsh" },
       "wix": { "language": ["en-US", "de-DE"] }
     }
   }

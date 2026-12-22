@@ -11,7 +11,7 @@
 
   let state = $state("idle");
   let settings = $state<Settings | null>(null);
-  let sources = $state<Sources>({ displays: [], windows: [], current: { kind: "display", index: 0 } });
+  let sources = $state<Sources>({ displays: [], windows: [], current: { kind: "display", index: 0 }, extend_ready: false });
   let receivers = $state<Receiver[]>([]);
   let current = $state<Receiver | null>(null); // the device being mirrored to
   let info = $state<Info | null>(null); // what the running mirror shares
@@ -40,11 +40,12 @@
   const target = $derived(receivers.find((r) => r.id === settings?.last_device) ?? (receivers.length === 1 ? receivers[0] : undefined));
 
   const fileName = $derived(src.kind === "file" ? (src.path.split(/[\\/]/).pop() ?? src.path) : "");
-  const virtual = $derived(sources.displays.find((d) => d.virtual_display));
   let showExtend = $state(false);
+  let installing = $state(false);
   const sourceName = $derived(
     src.kind === "audio" ? $t("source.audioOnly")
     : src.kind === "file" ? fileName
+    : src.kind === "extend" ? $t("source.extend")
     : src.kind === "window" ? (app?.title ?? $t("source.closedWindow"))
     : $t("source.display", { n: src.index + 1 }),
   );
@@ -113,6 +114,16 @@
   }
 
   const stop = () => invoke("stop_mirror");
+
+  async function setUpExtend() {
+    installing = true;
+    try {
+      await attempt("set_display_driver", { install: true });
+      await loadSources();
+    } finally {
+      installing = false;
+    }
+  }
 
   async function pickMedia() {
     const path = await invoke<string | null>("pick_media");
@@ -200,7 +211,8 @@
 
 <main bind:this={main}>
   {#if showSettings && settings}
-    <SettingsView {settings} {save} back={() => (showSettings = false)} />
+    <SettingsView {settings} {save} back={() => (showSettings = false)}
+      removeDriver={sources.extend_ready ? async () => { await attempt("set_display_driver", { install: false }); await loadSources(); } : undefined} />
     {@render alert()}
   {:else if state === "needs-pin"}
     <form onsubmit={(e) => { e.preventDefault(); if (current && pin.length === 4) start(current, pin); }}>
@@ -283,16 +295,18 @@
           </li>
           {@render row("audio", $t("source.audioOnly"), "", { kind: "audio" })}
           <li>
-            {#if virtual}
-              {@const source = { kind: "display", index: virtual.index } as const}
-              <button class="row" aria-pressed={same(source, src)} disabled={switching} onclick={() => pick(source)}>
-                <Icon name="extend" /><span class="name">{$t("source.extend")}</span><small>{px(virtual.width, virtual.height)}</small>{@render tick(same(source, src))}
+            {#if sources.extend_ready}
+              <button class="row" aria-pressed={src.kind === "extend"} disabled={switching} onclick={() => pick({ kind: "extend" })}>
+                <Icon name="extend" /><span class="name">{$t("source.extend")}</span><small></small>{@render tick(src.kind === "extend")}
               </button>
             {:else}
               <button class="row" aria-expanded={showExtend} onclick={() => { showExtend = !showExtend; loadSources(); }}>
                 <Icon name="extend" /><span class="name">{$t("source.extend")}</span><small>{$t("source.extendSetUp")}</small><span class="tick"></span>
               </button>
-              {#if showExtend}<p class="hint">{$t("source.extendHelp")}</p>{/if}
+              {#if showExtend}
+                <p class="hint">{$t("source.extendHelp")}</p>
+                <button class="button setup" disabled={installing} onclick={setUpExtend}>{$t(installing ? "source.extendInstalling" : "source.extendInstall")}</button>
+              {/if}
             {/if}
           </li>
           <li>
@@ -398,6 +412,7 @@
   .apps { max-height: 190px; padding-left: 30px; overflow: auto; scrollbar-width: thin; }
   .empty { padding: 8px; color: var(--dim); }
   .hint { margin: 0; padding: 0 8px 8px 38px; color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+  .setup { margin: 0 8px 8px 38px; }
   .err { color: var(--bad); }
   .err small { display: block; overflow-wrap: anywhere; }
 

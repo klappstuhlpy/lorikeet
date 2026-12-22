@@ -10,7 +10,7 @@ Free, open source, no account, no telemetry.</p>
 > - **Verified on hardware:** the command-line tool against one Apple TV 4K on tvOS 27.2.1: PIN pairing, FairPlay, ChaCha20-Poly1305 video, ALAC audio, about 1 s latency.
 > - **Not yet run on hardware or CI:** the tray app (displays, application windows, audio only, pause, volume, settings), the installers, and the GitHub Actions workflow. The code and its tests are there; nobody has used the GUI against a real TV yet.
 > - **Receiving from iPhone/iPad:** the picture works on real hardware; sound has only automated tests so far.
-> - **Media files and Extend Desktop:** new, not yet tried against a real TV (Extend also not with a virtual display driver installed).
+> - **Media files and Extend Desktop:** new, not yet tried against a real TV (the bundled display driver has never been installed by Lorikeet yet).
 > - **Planned only:** DLNA, Google Cast, Miracast handoff.
 >
 > Nothing is published yet; the repository is local. See [docs/compatibility.md](docs/compatibility.md).
@@ -28,7 +28,7 @@ Lorikeet is a GPL-3.0-or-later alternative to AirParrot, written in Rust with a 
 | Hardware H.264 encode (GPU), software fallback | English and German UI ([translating](docs/translating.md)) | |
 | | Receive screen mirroring from iPhone and iPad (picture and sound) | |
 | | Play a media file on the TV | |
-| | Extend the desktop (with a virtual display driver) | |
+| | Extend the desktop (bundled, optional display driver) | |
 
 60 fps and the 16 Mbit/s "high" preset have not been tried on a TV either.
 

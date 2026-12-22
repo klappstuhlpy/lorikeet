@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use lorikeet_airplay::{AirPlayError, PairError, Receiver};
 use lorikeet_audio::PcmChunk;
-use lorikeet_capture::{Capturer, Frame, Target};
+use lorikeet_capture::{Capturer, Extension, Frame, Target};
 use lorikeet_cli::{controller_id, mirror_notify, pick, NewSource, SendError, SendOptions, Video};
 use lorikeet_encode::{Encoder, EncoderConfig};
 use lorikeet_pairing::{CredentialStore, KeyringStore};
@@ -28,6 +28,7 @@ use windows::Win32::System::Registry::{
 };
 
 use crate::receive::{self, Receive, ReceiveStatus};
+use crate::vdisplay;
 use crate::{
     Backend, Controller, Fail, Job, Live, MirrorInfo, Pins, ReceiverDto, Settings, Source,
 };
@@ -179,7 +180,7 @@ impl Backend for Real {
                 match c {
                     Live::Cursor(on) => {
                         cursor = on;
-                        if let Feed::Capture(c) = &lock(&current).1 {
+                        if let Feed::Capture(c, _) = &lock(&current).1 {
                             c.set_cursor(on);
                         }
                     }
@@ -222,7 +223,7 @@ impl Backend for Real {
                 "not_paired".to_string()
             }
             SendError::CaptureEnded => match &*lock(&current) {
-                (_, Feed::Capture(c)) if c.last_error().is_some() => {
+                (_, Feed::Capture(c, _)) if c.last_error().is_some() => {
                     format!("capture_failed:{}", c.last_error().expect("just checked"))
                 }
                 (Source::Window { .. }, _) => "window_closed".to_string(),
@@ -237,7 +238,8 @@ impl Backend for Real {
 
 /// Keeps a source delivering; dropping it stops the source.
 enum Feed {
-    Capture(Capturer),
+    /// With the virtual display's attachment, undone after the capture stops.
+    Capture(Capturer, #[allow(dead_code)] Option<Extension>),
     /// Audio only: an open channel without frames. The pipeline then repeats the black first
     /// frame once a second, as it does for an idle desktop.
     Black(#[allow(dead_code)] mpsc::Sender<Frame>),
@@ -311,7 +313,15 @@ async fn open(
         bitrate_kbps: s.effective_kbps(),
         paused: false,
     };
+    let mut extension = None;
     let (target, label) = match source {
+        Source::Extend => {
+            extension = Some(lorikeet_capture::extend_desktop().ok_or("extend_failed")?);
+            (
+                Target::Monitor(virtual_monitor().await.ok_or("extend_failed")?),
+                "Extended desktop".to_string(),
+            )
+        }
         Source::Audio => {
             let (w, h) = s.size();
             let first = Frame::black(device, w, h).map_err(|e| format!("capture_failed:{e}"))?;
@@ -364,9 +374,37 @@ async fn open(
         info: info(label, first.width, first.height),
         first,
         frames,
-        feed: Feed::Capture(capturer),
+        feed: Feed::Capture(capturer, extension),
         audio: None,
     })
+}
+
+/// The attached virtual display shows up a moment after Windows was told to add it.
+async fn virtual_monitor() -> Option<usize> {
+    for _ in 0..30 {
+        let found = lorikeet_capture::monitor_list()
+            .into_iter()
+            .find(|m| m.virtual_display);
+        if let Some(m) = found {
+            return Some(m.index);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
+}
+
+/// Adds or removes the display driver; Windows asks for administrator rights.
+#[tauri::command]
+async fn set_display_driver(install: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        vdisplay::elevated(if install {
+            vdisplay::INSTALL
+        } else {
+            vdisplay::REMOVE
+        })
+    })
+    .await
+    .map_err(|e| format!("driver_failed:{e}"))?
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -457,6 +495,8 @@ struct Sources {
     windows: Vec<WindowDto>,
     /// The selected one.
     current: Source,
+    /// A virtual display driver is installed.
+    extend_ready: bool,
 }
 
 #[tauri::command]
@@ -482,6 +522,7 @@ async fn list_sources(c: State<'_, C>) -> Result<Sources, ()> {
             })
             .collect(),
         current: c.source(),
+        extend_ready: lorikeet_capture::extension_available(),
     })
 }
 
@@ -637,6 +678,7 @@ pub fn run() {
             list_sources,
             set_source,
             pick_media,
+            set_display_driver,
             pause_mirror,
             set_volume,
             set_mute,
@@ -694,6 +736,7 @@ pub fn run() {
                         // TEARDOWN first so the TV does not hang on a frozen picture.
                         tauri::async_runtime::block_on(app.state::<C>().stop_mirror());
                         app.state::<Receive>().stop(); // says goodbye on mDNS
+                        lorikeet_capture::release();
                         app.exit(0);
                     }
                 })

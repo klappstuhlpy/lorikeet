@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import type { Settings } from "./types";
 
-  let { settings, save, back }: { settings: Settings; save: (p: Partial<Settings>) => void; back: () => void } = $props();
+  let { settings, save, back, removeDriver }: { settings: Settings; save: (p: Partial<Settings>) => void; back: () => void; removeDriver?: () => void } = $props();
 
   const accents = ["cyan", "green", "violet", "coral", "amber"] as const;
 
@@ -95,6 +95,7 @@
     {@render toggle($t("settings.autoHide"), "auto_hide")}
     {@render toggle($t("settings.autostart"), "autostart")}
   </div>
+  {#if removeDriver}<button class="button" onclick={removeDriver}>{$t("settings.removeDriver")}</button>{/if}
 </section>
 
 <style>

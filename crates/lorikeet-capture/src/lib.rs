@@ -16,7 +16,9 @@
 //! Process DPI awareness is the application's job; this crate changes no process-wide state.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod extend;
 mod media;
+pub use extend::{detach, extend_desktop, extension_available, release, Extension};
 pub use media::{play, Player};
 
 use std::sync::{Arc, Mutex};
@@ -271,6 +273,23 @@ fn adapter_name(name: PCWSTR) -> String {
         }
     }
     String::new()
+}
+
+/// Where a display added to the right of the desktop starts.
+fn monitor_right_edge() -> i32 {
+    monitors()
+        .into_iter()
+        .map(|m| {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: the struct carries its size.
+            let _ = unsafe { GetMonitorInfoW(m, &mut info) };
+            info.rcMonitor.right
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// All monitors in [`Target::Monitor`] order.

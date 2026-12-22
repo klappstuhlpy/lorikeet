@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 pub mod receive;
 pub mod settings;
 pub mod shell;
+mod vdisplay;
 
 pub use settings::{Settings, Source};
 
@@ -463,4 +464,11 @@ async fn run<B: Backend>(
         Ok(()) => s.set_locked(&mut i, "idle"),
         Err(m) => s.set_locked(&mut i, &format!("error:{m}")),
     }
+}
+
+/// The elevated half of the display driver commands; `None` for any other argument.
+pub fn driver_command(arg: &str) -> Option<i32> {
+    [vdisplay::INSTALL, vdisplay::REMOVE]
+        .contains(&arg)
+        .then(|| i32::from(vdisplay::run(arg).is_err()))
 }

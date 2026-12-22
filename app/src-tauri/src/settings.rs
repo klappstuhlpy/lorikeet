@@ -11,9 +11,17 @@ const SCHEMA: u32 = 1;
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Source {
     Audio,
-    Display { index: usize },
-    Window { id: isize },
-    File { path: String },
+    Display {
+        index: usize,
+    },
+    Window {
+        id: isize,
+    },
+    File {
+        path: String,
+    },
+    /// A virtual display, attached for as long as it is shared.
+    Extend,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

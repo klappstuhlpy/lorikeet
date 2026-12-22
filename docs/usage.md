@@ -19,7 +19,7 @@ The popup has two tabs, **Send** (your screen to an Apple TV) and **Receive** (a
 | Display N | A whole monitor, with its resolution. |
 | Application | Expands a list of open top-level windows. Minimised windows are listed but disabled. Tool windows, hidden or untitled windows and Lorikeet itself are not listed. |
 | Audio only | System sound with a black picture. |
-| Extend desktop | Shares a virtual display, so the TV is a second screen. Needs a driver, see below. |
+| Extend desktop | The TV is a second screen. Needs the driver, see below. |
 | Media file… | Plays one video or audio file on the TV. |
 
 Changing the source while streaming switches inside the same AirPlay session. If the new source cannot be captured, the old one keeps running and the reason is shown. If a shared window is closed or a display is unplugged, the session ends with a message. A chosen window is not remembered across restarts (window handles are not stable); Lorikeet falls back to Display 1.
@@ -34,13 +34,14 @@ Pick **Media file…**, choose a file, press Start (or pick it while streaming).
 
 ## Extending the desktop
 
-Windows can only add a second screen through a display driver, which Lorikeet does not ship.
+The TV becomes a second screen instead of a copy.
 
-1. Install a virtual display driver, for example [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (open source, needs administrator rights).
-2. In Windows **Display settings**, set the new display to **Extend these displays**.
-3. In Lorikeet pick **Extend desktop**, and move windows onto the new display.
+1. Install the driver, one of two ways: leave **Install the virtual display driver** ticked in the setup program (`.exe` installer), or click **Extend desktop** then **Install driver** in the popup. Windows asks for administrator rights.
+2. Pick **Extend desktop** and press Start. A 1920x1080 screen appears to the right of your others; move windows there. It disappears when you stop or switch source.
 
-This has not been tried with a driver installed.
+The driver is the open-source [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) 26.12.3 (third party, MIT, signed by SignPath Foundation). Remove it under Settings, or say yes when uninstalling Lorikeet. While it is installed, other programs on your PC can reconfigure it, as the driver allows that without administrator rights.
+
+Not yet tried: neither the installation nor extending to a TV.
 
 ## Receiving from an iPhone or iPad
 

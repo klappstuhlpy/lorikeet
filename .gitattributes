@@ -1,0 +1,2 @@
+# The driver catalog signs these bytes; line-ending conversion would break it.
+app/src-tauri/driver/** -text
