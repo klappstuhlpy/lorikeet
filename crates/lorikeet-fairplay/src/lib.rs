@@ -239,3 +239,32 @@ pub mod internals {
         super::wrap_with_mask(s, raw_key, mask)
     }
 }
+
+/// The four m2 records a FairPlay v3 receiver answers with, one per mode (from the
+/// playfair / UxPlay lineage). All four carry the same receiver SAP.
+const REPLIES: &[u8; 4 * 142] = include_bytes!("replies.bin");
+
+/// Receiver side: the 142-byte m2 for a sender's 16-byte m1.
+pub fn receiver_setup(m1: &[u8]) -> Result<Vec<u8>, FpError> {
+    check_record(m1, 1, 4)?;
+    let m = mode(m1[14])?;
+    Ok(REPLIES[m * 142..(m + 1) * 142].to_vec())
+}
+
+/// Receiver side: takes m3, returns m4 and the session that decrypts the sender's ekey.
+pub fn receiver_handshake(m3: &[u8]) -> Result<(Vec<u8>, FpSession), FpError> {
+    check_record(m3, 3, 152)?;
+    let m = mode(m3[12])?;
+    let remote_sap = message::decrypt(m, &arr(&REPLIES[m * 142 + 14..(m + 1) * 142]));
+    let mut m4 = record(4, 20);
+    m4[12..].copy_from_slice(&m3[144..]);
+    let session = FpSession {
+        // Only the sender's own wrap/HMAC path reads this; a receiver never wraps.
+        local_sap: [0; 128],
+        done: Some(Phase2 {
+            remote_sap,
+            m3: arr(m3),
+        }),
+    };
+    Ok((m4, session))
+}
