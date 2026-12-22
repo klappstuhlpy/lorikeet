@@ -70,6 +70,8 @@ dependencies = [
  "lorikeet-discovery",
  "lorikeet-encode",
  "lorikeet-pairing",
+ "lorikeet-receiver",
+ "rand",
  "serde",
  "serde_json",
  "tauri",
@@ -2009,6 +2011,29 @@ dependencies = [
  "tokio",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "lorikeet-receiver"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "ctr",
+ "ed25519-dalek",
+ "log",
+ "lorikeet-airplay",
+ "lorikeet-capture",
+ "lorikeet-encode",
+ "lorikeet-fairplay",
+ "lorikeet-wire",
+ "mdns-sd",
+ "plist",
+ "rand",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows 0.61.3",
+ "x25519-dalek",
 ]
 
 [[package]]

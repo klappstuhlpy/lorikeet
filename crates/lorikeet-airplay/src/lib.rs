@@ -31,7 +31,7 @@ pub use mirror_packet::{
     HEADER_LEN,
 };
 pub use session::{pair, Session, VideoParams, AUDIO_LATENCY_MS, VIDEO_LATENCY_MS};
-pub use timing::{compact, timing_reply};
+pub use timing::{boot_now, compact, ntp_at, timing_reply};
 
 pub use lorikeet_discovery::Receiver;
 pub use lorikeet_pairing::{CredentialStore, Credentials, PairError};

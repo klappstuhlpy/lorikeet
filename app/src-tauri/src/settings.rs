@@ -95,6 +95,8 @@ pub struct Settings {
     pub autostart: bool,
     pub animations: bool,
     pub language: Language,
+    /// Let iPhones and iPads mirror to this PC. Off unless the user turns it on.
+    pub receive: bool,
 }
 
 impl Default for Settings {
@@ -118,6 +120,7 @@ impl Default for Settings {
             autostart: false,
             animations: true,
             language: Language::default(),
+            receive: false,
         }
     }
 }

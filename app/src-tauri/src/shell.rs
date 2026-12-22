@@ -12,6 +12,7 @@ use lorikeet_encode::{Encoder, EncoderConfig};
 use lorikeet_pairing::{CredentialStore, KeyringStore};
 use serde::Serialize;
 use tauri::image::Image;
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
@@ -23,6 +24,7 @@ use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
 };
 
+use crate::receive::{self, Receive, ReceiveStatus};
 use crate::{
     Backend, Controller, Fail, Job, Live, MirrorInfo, Pins, ReceiverDto, Settings, Source,
 };
@@ -396,11 +398,33 @@ fn get_settings(c: State<'_, C>) -> Settings {
 }
 
 #[tauri::command]
-async fn set_settings(c: State<'_, C>, settings: Settings) -> Result<Settings, String> {
+async fn set_settings(
+    app: tauri::AppHandle,
+    c: State<'_, C>,
+    settings: Settings,
+) -> Result<Settings, String> {
     if settings.autostart != c.settings().autostart {
         set_autostart(settings.autostart).map_err(|e| format!("autostart_failed:{e}"))?;
     }
-    c.set_settings(settings)
+    let saved = c.set_settings(settings)?;
+    receive::apply(&app, saved.receive).await;
+    Ok(saved)
+}
+
+#[tauri::command]
+fn receive_status(r: State<'_, Receive>) -> ReceiveStatus {
+    r.status()
+}
+
+#[tauri::command]
+fn receive_disconnect(r: State<'_, Receive>) {
+    r.disconnect()
+}
+
+/// The viewer window subscribes to the video.
+#[tauri::command]
+fn watch_receiver(r: State<'_, Receive>, video: Channel<InvokeResponseBody>) {
+    r.watch(video)
 }
 
 /// Adds or removes Lorikeet in the current user's `Run` key.
@@ -503,7 +527,10 @@ pub fn run() {
             set_settings,
             fit_height,
             current_state,
-            set_tray_labels
+            set_tray_labels,
+            receive_status,
+            receive_disconnect,
+            watch_receiver
         ])
         .setup(move |app| {
             let h = app.handle().clone();
@@ -529,6 +556,11 @@ pub fn run() {
                 },
             ));
             let open = MenuItem::with_id(app, "open", "Open Lorikeet", true, None::<&str>)?;
+            app.manage(Receive::default());
+            if app.state::<C>().settings().receive {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move { receive::apply(&h, true).await });
+            }
             let quit = MenuItem::with_id(app, "quit", "Quit Lorikeet", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")
                 .icon(idle)
@@ -544,6 +576,7 @@ pub fn run() {
                     } else if e.id() == "quit" {
                         // TEARDOWN first so the TV does not hang on a frozen picture.
                         tauri::async_runtime::block_on(app.state::<C>().stop_mirror());
+                        app.state::<Receive>().stop(); // says goodbye on mDNS
                         app.exit(0);
                     }
                 })
