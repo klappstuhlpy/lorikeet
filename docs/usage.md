@@ -1,6 +1,6 @@
 # Usage
 
-Lorikeet 0.1.0 has been tried by its maintainer on one PC, one Apple TV 4K and an iPhone. Where a sentence comes from reading the code rather than from using it, it says so.
+Lorikeet 0.1.1 has been tried by its maintainer on one PC, one Apple TV 4K and an iPhone. Where a sentence comes from reading the code rather than from using it, it says so.
 
 ## Tray app
 
