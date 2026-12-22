@@ -13,6 +13,7 @@ pub enum Source {
     Audio,
     Display { index: usize },
     Window { id: isize },
+    File { path: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -132,10 +133,10 @@ impl Settings {
         self.fps = if self.fps == 60 { 60 } else { 30 };
         self.bitrate_kbps = self.bitrate_kbps.map(|b| b.clamp(1000, 50_000));
         self.volume = self.volume.min(100);
-        // A window handle means nothing, or another window, in the next run.
+        // A window handle means nothing, or another window, in the next run. A file is played once.
         self.last_source = self
             .last_source
-            .filter(|s| !matches!(s, Source::Window { .. }));
+            .filter(|s| !matches!(s, Source::Window { .. } | Source::File { .. }));
         if !self.remember {
             self.last_source = None;
             self.last_device = None;

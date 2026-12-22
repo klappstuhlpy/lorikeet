@@ -16,6 +16,9 @@
 //! Process DPI awareness is the application's job; this crate changes no process-wide state.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod media;
+pub use media::{play, Player};
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,8 +40,8 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, DEVMODEW, ENUM_CURRENT_SETTINGS,
-    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    EnumDisplayDevicesW, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, DEVMODEW,
+    DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{
@@ -123,6 +126,26 @@ fn capture_now() -> Duration {
         let _ = QueryPerformanceFrequency(&mut freq);
     }
     Duration::from_nanos((now as u128 * 1_000_000_000 / freq.max(1) as u128) as u64)
+}
+
+/// A hardware D3D11 device fit for capture, playback and encoding.
+pub fn create_device() -> Result<ID3D11Device, CaptureError> {
+    let mut device = None;
+    // SAFETY: out-pointer is a valid local.
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?
+    };
+    Ok(device.expect("D3D11CreateDevice returned no device"))
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -216,6 +239,38 @@ pub struct MonitorInfo {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+    /// Driven by a virtual display driver: a desktop area that exists only to be sent away.
+    pub virtual_display: bool,
+}
+
+/// Whether an adapter name is that of a known kind of virtual display driver.
+fn is_virtual(adapter: &str) -> bool {
+    let name = adapter.to_lowercase();
+    ["virtual display", "iddsample", "virtual monitor"]
+        .iter()
+        .any(|n| name.contains(n))
+}
+
+/// The adapter behind the display device `name` (`\\.\DISPLAY2`).
+fn adapter_name(name: PCWSTR) -> String {
+    let mut device = DISPLAY_DEVICEW {
+        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    for i in 0.. {
+        // SAFETY: the struct carries its size.
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut device, 0) }.as_bool() {
+            break;
+        }
+        // SAFETY: the caller passes a NUL-terminated name.
+        let wanted = unsafe { name.as_wide() };
+        if device.DeviceName.starts_with(wanted) && device.DeviceName[wanted.len()] == 0 {
+            return String::from_utf16_lossy(&device.DeviceString)
+                .trim_end_matches('\0')
+                .to_string();
+        }
+    }
+    String::new()
 }
 
 /// All monitors in [`Target::Monitor`] order.
@@ -244,6 +299,7 @@ pub fn monitor_list() -> Vec<MonitorInfo> {
                 width: mode.dmPelsWidth,
                 height: mode.dmPelsHeight,
                 primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                virtual_display: is_virtual(&adapter_name(PCWSTR(info.szDevice.as_ptr()))),
             }
         })
         .collect()
@@ -437,24 +493,10 @@ impl Capturer {
             return Err(CaptureError::Unsupported);
         }
 
-        let mut device = device.cloned();
-        if device.is_none() {
-            // SAFETY: out-pointer is a valid local.
-            unsafe {
-                D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_HARDWARE,
-                    Default::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    None,
-                )?
-            };
-        }
-        let device = device.expect("D3D11CreateDevice returned no device");
+        let device = match device {
+            Some(d) => d.clone(),
+            None => create_device()?,
+        };
         // SAFETY: plain COM call on a valid interface.
         let context = unsafe { device.GetImmediateContext()? };
         // The immediate context is used from the WGC callback thread and by the encoder.
@@ -821,5 +863,17 @@ mod tests {
         );
         assert_eq!(primary_first(vec![("p", true), ("a", false)]), ["p", "a"]);
         assert_eq!(primary_first::<&str>(vec![]), Vec::<&str>::new());
+    }
+}
+
+#[cfg(test)]
+mod virtual_tests {
+    #[test]
+    fn known_virtual_drivers_are_recognised() {
+        assert!(super::is_virtual("Virtual Display Driver"));
+        assert!(super::is_virtual("IddSampleDriver Device"));
+        assert!(super::is_virtual("Parsec Virtual Display Adapter"));
+        assert!(!super::is_virtual("NVIDIA GeForce RTX 4070"));
+        assert!(!super::is_virtual("AMD Radeon(TM) Graphics"));
     }
 }

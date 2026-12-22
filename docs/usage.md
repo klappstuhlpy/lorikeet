@@ -19,13 +19,28 @@ The popup has two tabs, **Send** (your screen to an Apple TV) and **Receive** (a
 | Display N | A whole monitor, with its resolution. |
 | Application | Expands a list of open top-level windows. Minimised windows are listed but disabled. Tool windows, hidden or untitled windows and Lorikeet itself are not listed. |
 | Audio only | System sound with a black picture. |
-| Extend desktop, Media... | Greyed out, marked Planned. |
+| Extend desktop | Shares a virtual display, so the TV is a second screen. Needs a driver, see below. |
+| Media file… | Plays one video or audio file on the TV. |
 
 Changing the source while streaming switches inside the same AirPlay session. If the new source cannot be captured, the old one keeps running and the reason is shown. If a shared window is closed or a display is unplugged, the session ends with a message. A chosen window is not remembered across restarts (window handles are not stable); Lorikeet falls back to Display 1.
 
 **Devices** (where to send): Apple TVs found by mDNS, each marked Paired, Needs PIN, or Connected. The refresh button rescans. Choosing an unpaired TV makes it show a PIN; type the 4 digits and press Pair. If the TV asks again, the dialog says so, enter the new code. Pairing succeeds once, then later starts need no PIN.
 
 While streaming, the bottom bar shows the configured fps and bitrate (targets, not measurements). The settings button is at the top right.
+
+## Playing a media file
+
+Pick **Media file…**, choose a file, press Start (or pick it while streaming). The TV shows the file, not your desktop, and you can keep using the PC. Pause pauses the file. It plays once and stays on its last picture; there is no seek bar. Sound needs the audio button on. Which formats play depends on the codecs Windows has (MP4 with H.264 and AAC always works).
+
+## Extending the desktop
+
+Windows can only add a second screen through a display driver, which Lorikeet does not ship.
+
+1. Install a virtual display driver, for example [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (open source, needs administrator rights).
+2. In Windows **Display settings**, set the new display to **Extend these displays**.
+3. In Lorikeet pick **Extend desktop**, and move windows onto the new display.
+
+This has not been tried with a driver installed.
 
 ## Receiving from an iPhone or iPad
 

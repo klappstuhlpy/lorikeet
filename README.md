@@ -10,7 +10,8 @@ Free, open source, no account, no telemetry.</p>
 > - **Verified on hardware:** the command-line tool against one Apple TV 4K on tvOS 27.2.1: PIN pairing, FairPlay, ChaCha20-Poly1305 video, ALAC audio, about 1 s latency.
 > - **Not yet run on hardware or CI:** the tray app (displays, application windows, audio only, pause, volume, settings), the installers, and the GitHub Actions workflow. The code and its tests are there; nobody has used the GUI against a real TV yet.
 > - **Receiving from iPhone/iPad:** the picture works on real hardware; sound has only automated tests so far.
-> - **Planned only:** Extend Desktop, media/DLNA, Google Cast, Miracast handoff.
+> - **Media files and Extend Desktop:** new, not yet tried against a real TV (Extend also not with a virtual display driver installed).
+> - **Planned only:** DLNA, Google Cast, Miracast handoff.
 >
 > Nothing is published yet; the repository is local. See [docs/compatibility.md](docs/compatibility.md).
 
@@ -20,12 +21,14 @@ Lorikeet is a GPL-3.0-or-later alternative to AirParrot, written in Rust with a 
 
 | Works (CLI verified on an Apple TV 4K) | Written, GUI not yet tried on a TV | Planned |
 |---|---|---|
-| Find Apple TVs on the LAN (mDNS) | Tray popup: pick a display, an application window, or audio only | Extend Desktop (needs a virtual display driver) |
-| PIN pairing, credentials kept in Windows Credential Manager | Switch source while streaming, without reconnecting | Media files / DLNA |
-| Mirror a monitor at up to 1080p, 30 or 60 fps | Pause, volume, mute, mouse pointer on/off | Google Cast |
-| System audio (WASAPI loopback, ALAC) | Quality presets, manual bitrate, theme, accent, start with Windows | Miracast handoff |
+| Find Apple TVs on the LAN (mDNS) | Tray popup: pick a display, an application window, or audio only | DLNA |
+| PIN pairing, credentials kept in Windows Credential Manager | Switch source while streaming, without reconnecting | Google Cast |
+| Mirror a monitor at up to 1080p, 30 or 60 fps | Pause, volume, mute, mouse pointer on/off | Miracast handoff |
+| System audio (WASAPI loopback, ALAC) | Quality presets, manual bitrate, theme, accent, start with Windows | |
 | Hardware H.264 encode (GPU), software fallback | English and German UI ([translating](docs/translating.md)) | |
 | | Receive screen mirroring from iPhone and iPad (picture and sound) | |
+| | Play a media file on the TV | |
+| | Extend the desktop (with a virtual display driver) | |
 
 60 fps and the 16 Mbit/s "high" preset have not been tried on a TV either.
 
@@ -117,7 +120,7 @@ Frames stay on the GPU until they are encoded. Every source is letterboxed into 
 1. Run the GUI, installer and CI on real machines; fix what turns up. Add screenshots.
 2. Try receiving on more iPhone and iPad models.
 3. Test more Apple TV models, and AirShow/UxPlay as receivers.
-4. Later, each its own plan: Extend Desktop, media/DLNA, Google Cast, Miracast handoff.
+4. Later, each its own plan: DLNA, Google Cast, Miracast handoff.
 
 ## Contributing
 

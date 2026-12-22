@@ -1,11 +1,13 @@
 //! The real backend (discovery, Windows credential store, capture -> encode -> AirPlay) and
 //! the Tauri tray/window wiring. Needs a desktop session, the network and a GPU encoder, so
 //! it is not unit-tested; `Controller` carries the logic.
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use std::time::Instant;
 
 use lorikeet_airplay::{AirPlayError, PairError, Receiver};
+use lorikeet_audio::PcmChunk;
 use lorikeet_capture::{Capturer, Frame, Target};
 use lorikeet_cli::{controller_id, mirror_notify, pick, NewSource, SendError, SendOptions, Video};
 use lorikeet_encode::{Encoder, EncoderConfig};
@@ -16,6 +18,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{mpsc, oneshot};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
@@ -142,8 +145,24 @@ impl Backend for Real {
         .map_err(|e| format!("encoder_failed:{e}"))?;
         let device = encoder.device().clone();
         let mut cursor = settings.show_cursor;
-        let o = open(&source, &settings, cursor, &device).await?;
+        // A file waits for the session: nobody sees or hears it before that.
+        let connected = Arc::new(AtomicBool::new(false));
+        let paused = {
+            let (controls, connected) = (controls.clone(), connected.clone());
+            move || controls.paused() || !connected.load(Relaxed)
+        };
+        let ready = move || {
+            connected.store(true, Relaxed);
+            ready()
+        };
+        let o = open(&source, &settings, cursor, &device, paused.clone()).await?;
         info(o.info);
+        let (sound_tx, audio) = mpsc::channel(64);
+        let (file_sound, switched) = mpsc::channel(2);
+        // No loopback: silence is sent.
+        let system = lorikeet_audio::start_loopback().ok();
+        tauri::async_runtime::spawn(mix(system, switched, sound_tx));
+        let _ = file_sound.send(o.audio).await;
         let video = Video {
             encoder,
             first: o.first,
@@ -151,7 +170,6 @@ impl Backend for Real {
         };
         let current = Mutex::new((source, o.feed));
         let (src_tx, sources) = mpsc::channel(1);
-        let audio = lorikeet_audio::start_loopback().ok(); // no loopback: silence is sent
         let live = lorikeet_cli::Live { controls, sources };
         let stop = async {
             let _ = stop.await;
@@ -166,22 +184,24 @@ impl Backend for Real {
                         }
                     }
                     Live::Source(source, done) => {
-                        let res = match open(&source, &settings, cursor, &device).await {
-                            Ok(o) => {
-                                let (taken, was_taken) = oneshot::channel();
-                                let new = NewSource {
-                                    first: o.first,
-                                    frames: o.frames,
-                                    taken,
-                                };
-                                if src_tx.send(new).await.is_ok() && was_taken.await.is_ok() {
-                                    *lock(&current) = (source, o.feed); // stops the old capture
-                                    info(o.info);
+                        let res =
+                            match open(&source, &settings, cursor, &device, paused.clone()).await {
+                                Ok(o) => {
+                                    let (taken, was_taken) = oneshot::channel();
+                                    let new = NewSource {
+                                        first: o.first,
+                                        frames: o.frames,
+                                        taken,
+                                    };
+                                    if src_tx.send(new).await.is_ok() && was_taken.await.is_ok() {
+                                        *lock(&current) = (source, o.feed); // stops the old capture
+                                        info(o.info);
+                                        let _ = file_sound.send(o.audio).await;
+                                    }
+                                    Ok(())
                                 }
-                                Ok(())
-                            }
-                            Err(e) => Err(e),
-                        };
+                                Err(e) => Err(e),
+                            };
                         let _ = done.send(res);
                     }
                 }
@@ -189,7 +209,7 @@ impl Backend for Real {
             std::future::pending::<()>().await
         };
         let res = tokio::select! {
-            r = mirror_notify(&r, &creds, video, audio, opts, live, stop, ready) => r,
+            r = mirror_notify(&r, &creds, video, Some(audio), opts, live, stop, ready) => r,
             () = changes => Ok(()), // never ends
         };
         res.map_err(|e| match e {
@@ -221,6 +241,8 @@ enum Feed {
     /// Audio only: an open channel without frames. The pipeline then repeats the black first
     /// frame once a second, as it does for an idle desktop.
     Black(#[allow(dead_code)] mpsc::Sender<Frame>),
+    /// A media file stops when its channels are dropped.
+    File,
 }
 
 struct Opened {
@@ -228,6 +250,50 @@ struct Opened {
     frames: mpsc::Receiver<Frame>,
     feed: Feed,
     info: MirrorInfo,
+    /// Sound that replaces the system's (a media file).
+    audio: Option<mpsc::Receiver<PcmChunk>>,
+}
+
+/// Passes on the system sound, or a file's while one is the source (`Some` from `switch`).
+async fn mix(
+    mut system: Option<mpsc::Receiver<PcmChunk>>,
+    mut switch: mpsc::Receiver<Option<mpsc::Receiver<PcmChunk>>>,
+    out: mpsc::Sender<PcmChunk>,
+) {
+    async fn next(rx: Option<&mut mpsc::Receiver<PcmChunk>>) -> Option<PcmChunk> {
+        match rx {
+            Some(rx) => rx.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+    // Outer: a file is the source. Inner: it still has sound.
+    let mut file: Option<Option<mpsc::Receiver<PcmChunk>>> = None;
+    loop {
+        let chunk = tokio::select! {
+            new = switch.recv() => {
+                let Some(new) = new else { return };
+                file = new.map(Some);
+                continue;
+            }
+            c = next(system.as_mut()) => {
+                if c.is_none() {
+                    system = None;
+                }
+                c.filter(|_| file.is_none())
+            }
+            c = next(file.as_mut().and_then(Option::as_mut)) => {
+                if c.is_none() {
+                    file = Some(None);
+                }
+                c
+            }
+        };
+        if let Some(c) = chunk {
+            if out.send(c).await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 async fn open(
@@ -235,6 +301,7 @@ async fn open(
     s: &Settings,
     cursor: bool,
     device: &ID3D11Device,
+    paused: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<Opened, String> {
     let info = |source, width, height| MirrorInfo {
         source,
@@ -254,6 +321,25 @@ async fn open(
                 frames,
                 feed: Feed::Black(tx),
                 info: info("Audio only".into(), 0, 0),
+                audio: None,
+            });
+        }
+        Source::File { path } => {
+            let path = std::path::Path::new(path);
+            let mut player = lorikeet_capture::play(path, device, paused)
+                .map_err(|e| format!("media_failed:{e}"))?;
+            let first = tokio::time::timeout(Duration::from_secs(5), player.frames.recv())
+                .await
+                .ok()
+                .flatten()
+                .ok_or("media_failed:no picture")?;
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            return Ok(Opened {
+                info: info(name.into_owned(), first.width, first.height),
+                first,
+                frames: player.frames,
+                feed: Feed::File,
+                audio: Some(player.audio),
             });
         }
         Source::Display { index } => (Target::Monitor(*index), format!("Display {}", index + 1)),
@@ -279,6 +365,7 @@ async fn open(
         first,
         frames,
         feed: Feed::Capture(capturer),
+        audio: None,
     })
 }
 
@@ -291,6 +378,32 @@ type C = Controller<Real>;
 /// When the popup last hid because it lost focus: the click on the tray icon that caused it
 /// must not re-open it.
 static LAST_BLUR_HIDE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The file dialog takes the focus; the popup must stay.
+static PICKING: AtomicBool = AtomicBool::new(false);
+
+/// Asks for a media file; `None` when the dialog is dismissed.
+#[tauri::command]
+async fn pick_media(w: WebviewWindow) -> Option<String> {
+    PICKING.store(true, Relaxed);
+    let (tx, rx) = oneshot::channel();
+    w.dialog()
+        .file()
+        .set_parent(&w)
+        .add_filter(
+            "Media",
+            &[
+                "mp4", "m4v", "mov", "mkv", "avi", "wmv", "webm", "mp3", "m4a", "wav", "flac",
+            ],
+        )
+        .pick_file(move |f| {
+            let _ = tx.send(f);
+        });
+    let file = rx.await.ok().flatten();
+    PICKING.store(false, Relaxed);
+    let _ = w.set_focus();
+    Some(file?.into_path().ok()?.to_string_lossy().into_owned())
+}
 
 #[tauri::command]
 async fn list_receivers(c: State<'_, C>) -> Result<Vec<ReceiverDto>, ()> {
@@ -327,6 +440,7 @@ struct DisplayDto {
     width: u32,
     height: u32,
     primary: bool,
+    virtual_display: bool,
 }
 
 #[derive(Serialize)]
@@ -355,6 +469,7 @@ async fn list_sources(c: State<'_, C>) -> Result<Sources, ()> {
                 width: m.width,
                 height: m.height,
                 primary: m.primary,
+                virtual_display: m.virtual_display,
             })
             .collect(),
         windows: lorikeet_capture::window_list()
@@ -512,6 +627,7 @@ pub fn run() {
     let idle = Image::from_bytes(include_bytes!("../icons/idle.png")).expect("idle icon");
     let active = Image::from_bytes(include_bytes!("../icons/active.png")).expect("active icon");
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list_receivers,
             start_mirror,
@@ -520,6 +636,7 @@ pub fn run() {
             set_monitor,
             list_sources,
             set_source,
+            pick_media,
             pause_mirror,
             set_volume,
             set_mute,
@@ -621,7 +738,7 @@ pub fn run() {
                 let w2 = w.clone();
                 w.on_window_event(move |e| {
                     if let WindowEvent::Focused(false) = e {
-                        if !w2.state::<C>().settings().auto_hide {
+                        if PICKING.load(Relaxed) || !w2.state::<C>().settings().auto_hide {
                             return;
                         }
                         *LAST_BLUR_HIDE.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -634,4 +751,48 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Lorikeet");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(v: i16) -> PcmChunk {
+        PcmChunk {
+            samples: vec![v; 2],
+            pts: Duration::ZERO,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_replaces_the_system_sound_until_another_source() {
+        let (system, system_rx) = mpsc::channel(8);
+        let (switch, switched) = mpsc::channel(1);
+        let (out, mut heard) = mpsc::channel(8);
+        tokio::spawn(mix(Some(system_rx), switched, out));
+        // Lets the mixer handle what was sent before the next thing is.
+        let settle = || tokio::time::sleep(Duration::from_millis(50));
+
+        system.send(chunk(1)).await.unwrap();
+        assert_eq!(heard.recv().await.unwrap().samples[0], 1);
+
+        let (file, file_rx) = mpsc::channel(8);
+        switch.send(Some(file_rx)).await.unwrap();
+        settle().await;
+        system.send(chunk(1)).await.unwrap();
+        settle().await;
+        file.send(chunk(2)).await.unwrap();
+        assert_eq!(heard.recv().await.unwrap().samples[0], 2);
+
+        // The file is over: quiet, not the system sound again.
+        drop(file);
+        system.send(chunk(1)).await.unwrap();
+        settle().await;
+        assert!(heard.try_recv().is_err());
+
+        switch.send(None).await.unwrap();
+        settle().await;
+        system.send(chunk(3)).await.unwrap();
+        assert_eq!(heard.recv().await.unwrap().samples[0], 3);
+    }
 }

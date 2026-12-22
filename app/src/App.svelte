@@ -39,8 +39,12 @@
   const display = $derived(src.kind === "display" ? sources.displays.find((d) => d.index === src.index) : undefined);
   const target = $derived(receivers.find((r) => r.id === settings?.last_device) ?? (receivers.length === 1 ? receivers[0] : undefined));
 
+  const fileName = $derived(src.kind === "file" ? (src.path.split(/[\\/]/).pop() ?? src.path) : "");
+  const virtual = $derived(sources.displays.find((d) => d.virtual_display));
+  let showExtend = $state(false);
   const sourceName = $derived(
     src.kind === "audio" ? $t("source.audioOnly")
+    : src.kind === "file" ? fileName
     : src.kind === "window" ? (app?.title ?? $t("source.closedWindow"))
     : $t("source.display", { n: src.index + 1 }),
   );
@@ -110,6 +114,11 @@
 
   const stop = () => invoke("stop_mirror");
 
+  async function pickMedia() {
+    const path = await invoke<string | null>("pick_media");
+    if (path) await pick({ kind: "file", path });
+  }
+
   async function pick(source: Source) {
     if (switching || same(source, src)) return;
     switching = true;
@@ -174,14 +183,6 @@
   <li>
     <button class="row" aria-pressed={same(source, src)} disabled={switching} onclick={() => pick(source)}>
       <Icon name={icon} /><span class="name">{text}</span><small>{detail}</small>{@render tick(same(source, src))}
-    </button>
-  </li>
-{/snippet}
-
-{#snippet planned(icon: "extend" | "media", text: string, why: string)}
-  <li title={why}>
-    <button class="row" disabled aria-label={$t("source.plannedLabel", { name: text, why })}>
-      <Icon name={icon} /><span class="name">{text}</span><small>{$t("source.planned")}</small><span class="tick"></span>
     </button>
   </li>
 {/snippet}
@@ -281,8 +282,24 @@
             {/if}
           </li>
           {@render row("audio", $t("source.audioOnly"), "", { kind: "audio" })}
-          {@render planned("extend", $t("source.extend"), $t("source.extendWhy"))}
-          {@render planned("media", $t("source.media"), $t("source.mediaWhy"))}
+          <li>
+            {#if virtual}
+              {@const source = { kind: "display", index: virtual.index } as const}
+              <button class="row" aria-pressed={same(source, src)} disabled={switching} onclick={() => pick(source)}>
+                <Icon name="extend" /><span class="name">{$t("source.extend")}</span><small>{px(virtual.width, virtual.height)}</small>{@render tick(same(source, src))}
+              </button>
+            {:else}
+              <button class="row" aria-expanded={showExtend} onclick={() => { showExtend = !showExtend; loadSources(); }}>
+                <Icon name="extend" /><span class="name">{$t("source.extend")}</span><small>{$t("source.extendSetUp")}</small><span class="tick"></span>
+              </button>
+              {#if showExtend}<p class="hint">{$t("source.extendHelp")}</p>{/if}
+            {/if}
+          </li>
+          <li>
+            <button class="row" aria-pressed={src.kind === "file"} disabled={switching} onclick={pickMedia}>
+              <Icon name="media" /><span class="name">{$t("source.media")}</span><small title={fileName}>{fileName}</small>{@render tick(src.kind === "file")}
+            </button>
+          </li>
         </ul>
       </section>
 
@@ -380,6 +397,7 @@
   .chev.open { rotate: 90deg; }
   .apps { max-height: 190px; padding-left: 30px; overflow: auto; scrollbar-width: thin; }
   .empty { padding: 8px; color: var(--dim); }
+  .hint { margin: 0; padding: 0 8px 8px 38px; color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
   .err { color: var(--bad); }
   .err small { display: block; overflow-wrap: anywhere; }
 
