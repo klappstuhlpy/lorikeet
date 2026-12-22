@@ -6,46 +6,35 @@
 or mirror an iPhone or iPad to your PC. <a href="README.de.md">Deutsch</a><br>
 Free, open source, no account, no telemetry.</p>
 
-> **Status: early, pre-release.**
-> - **Verified on hardware:** the command-line tool against one Apple TV 4K on tvOS 27.2.1: PIN pairing, FairPlay, ChaCha20-Poly1305 video, ALAC audio, about 1 s latency.
-> - **Not yet run on hardware or CI:** the tray app (displays, application windows, audio only, pause, volume, settings), the installers, and the GitHub Actions workflow. The code and its tests are there; nobody has used the GUI against a real TV yet.
-> - **Receiving from iPhone/iPad:** the picture works on real hardware; sound has only automated tests so far.
-> - **Media files and Extend Desktop:** new, not yet tried against a real TV (the bundled display driver has never been installed by Lorikeet yet).
-> - **Planned only:** DLNA, Google Cast, Miracast handoff.
->
-> Nothing is published yet; the repository is local. See [docs/compatibility.md](docs/compatibility.md).
+> **Status: early (0.1.0).** Tried by the maintainer on one PC with one Apple TV 4K (tvOS 27.2.1) and an iPhone; expect rough edges elsewhere. Details: [docs/compatibility.md](docs/compatibility.md).
 
 Lorikeet is a GPL-3.0-or-later alternative to AirParrot, written in Rust with a Tauri 2 and Svelte tray app.
 
 ## Features
 
-| Works (CLI verified on an Apple TV 4K) | Written, GUI not yet tried on a TV | Planned |
-|---|---|---|
-| Find Apple TVs on the LAN (mDNS) | Tray popup: pick a display, an application window, or audio only | DLNA |
-| PIN pairing, credentials kept in Windows Credential Manager | Switch source while streaming, without reconnecting | Google Cast |
-| Mirror a monitor at up to 1080p, 30 or 60 fps | Pause, volume, mute, mouse pointer on/off | Miracast handoff |
-| System audio (WASAPI loopback, ALAC) | Quality presets, manual bitrate, theme, accent, start with Windows | |
-| Hardware H.264 encode (GPU), software fallback | English and German UI ([translating](docs/translating.md)) | |
-| | Receive screen mirroring from iPhone and iPad (picture and sound) | |
-| | Play a media file on the TV | |
-| | Extend the desktop (bundled, optional display driver) | |
+| Works today | Planned |
+|---|---|
+| Mirror a monitor or one application window to an Apple TV, with system sound | DLNA |
+| Play a media file on the TV | Google Cast |
+| Extend the desktop onto the TV (optional display driver) | Miracast handoff |
+| Mirror an iPhone or iPad to this PC, with sound | |
+| Tray popup with pause, volume, mouse pointer, quality presets, autostart | |
+| English and German ([translating](docs/translating.md)), command-line tool | |
 
-60 fps and the 16 Mbit/s "high" preset have not been tried on a TV either.
-
-## Screenshots
-
-_Coming once the GUI has been run on real hardware._
+60 fps and the 16 Mbit/s "high" preset have not been tried on a TV.
 
 ## Install
 
-There is no release yet. Build the installers yourself ([below](#build-from-source)): `npx tauri build` produces an NSIS `.exe` and an `.msi` (built, never installed on a clean machine).
+Download `Lorikeet_..._x64-setup.exe` from the [latest release](https://github.com/klappstuhlpy/lorikeet/releases/latest). The installers are not code-signed, so Windows SmartScreen will warn (**More info**, then **Run anyway**). The setup program offers the display driver for Extend desktop, ticked by default; untick it if you do not want a third-party driver. An `.msi` is there too, without that checkbox. Or [build from source](#build-from-source).
+
+Lorikeet installs per user. Malware already running under your account could replace the program and wait for you to approve its administrator prompt for the driver; approve that prompt only when you asked for the driver.
 
 Requirements as far as the code is concerned:
 
 - Windows 10 version 1903 or later, 64-bit (Windows.Graphics.Capture).
 - A GPU with a Media Foundation H.264 encoder (NVIDIA, Intel, AMD) is preferred. Without one Lorikeet falls back to the Microsoft software encoder, which has not been measured for speed.
 - PC and Apple TV on the same network, with multicast DNS allowed.
-- Firewall: Windows may ask to allow Lorikeet on the first run. Allow it on private networks. Discovery uses mDNS (UDP 5353) and the session opens UDP ports for timing and audio. This prompt has not been observed yet.
+- Firewall: Windows may ask to allow Lorikeet on the first run. Allow it on private networks. Discovery uses mDNS (UDP 5353) and the session opens UDP ports for timing and audio.
 
 ## Quick start
 
@@ -117,7 +106,7 @@ Frames stay on the GPU until they are encoded. Every source is letterboxed into 
 
 ## Roadmap
 
-1. Run the GUI, installer and CI on real machines; fix what turns up. Add screenshots.
+1. More testing on other PCs and Apple TVs; screenshots; code signing; install for all users.
 2. Try receiving on more iPhone and iPad models.
 3. Test more Apple TV models, and AirShow/UxPlay as receivers.
 4. Later, each its own plan: DLNA, Google Cast, Miracast handoff.

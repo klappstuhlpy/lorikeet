@@ -1,4 +1,3 @@
-# Kept local until the project is published; nothing runs this yet.
 name: ci
 on: [push, pull_request]
 

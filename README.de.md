@@ -6,9 +6,7 @@ Spiegle deinen Windows-Bildschirm, ein einzelnes Fenster oder nur den Ton auf ei
 oder ein iPhone bzw. iPad auf deinen PC. Frei, quelloffen, ohne Konto und ohne Telemetrie.
 [English](README.md)
 
-> **Stand: früh, noch keine Veröffentlichung.** Auf echter Hardware geprüft ist nur das
-> Kommandozeilenwerkzeug gegen ein Apple TV 4K. Die Oberfläche ist gegen kein echtes TV
-> getestet. Das Bild beim Empfang funktioniert mit echter Hardware, der Ton ist noch ungeprüft.
+> **Stand: früh (0.1.0).** Vom Entwickler auf einem PC mit einem Apple TV 4K und einem iPhone ausprobiert. Download: [neueste Version](https://github.com/klappstuhlpy/lorikeet/releases/latest) (nicht signiert, Windows SmartScreen warnt).
 
 ## Schnellstart
 

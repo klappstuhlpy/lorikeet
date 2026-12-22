@@ -1,6 +1,6 @@
 # Usage
 
-The sending GUI described here has not yet been run against a real TV; the CLI has. Receiving works with real hardware (picture, confirmed by the maintainer); its sound has only automated tests so far. Where a sentence comes from reading the code rather than from using it, it says so.
+Lorikeet 0.1.0 has been tried by its maintainer on one PC, one Apple TV 4K and an iPhone. Where a sentence comes from reading the code rather than from using it, it says so.
 
 ## Tray app
 
@@ -41,7 +41,7 @@ The TV becomes a second screen instead of a copy.
 
 The driver is the open-source [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) 26.12.3 (third party, MIT, signed by SignPath Foundation). Remove it under Settings, or say yes when uninstalling Lorikeet. While it is installed, other programs on your PC can reconfigure it, as the driver allows that without administrator rights.
 
-Not yet tried: neither the installation nor extending to a TV.
+Tried on one PC only. If your screens act up, remove the driver under Settings, or uninstall "Virtual Display Driver" in Device Manager under Display adapters.
 
 ## Receiving from an iPhone or iPad
 

@@ -83,7 +83,7 @@ CI only compiles the targets. Long fuzz runs have not been done yet.
 
 ## CI
 
-`.github/workflows/ci.yml`: a Windows job (npm ci and build, `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace`) and an Ubuntu job that builds every fuzz target. It has never run: the repository is local. Expect first-run fixes, for example GPU-less runners for the encode tests.
+`.github/workflows/ci.yml`: a Windows job (npm ci and build, `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace`) and an Ubuntu job that builds every fuzz target. The tests that need a GPU may fail on hosted runners without one.
 
 ## Conventions
 
