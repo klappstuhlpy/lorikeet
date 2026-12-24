@@ -17,7 +17,9 @@ use tauri::image::Image;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+use tauri::{
+    Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WebviewWindow, WindowEvent,
+};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{mpsc, oneshot};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -45,6 +47,43 @@ const WIDTH: f64 = 360.0;
 #[derive(Default)]
 pub struct Real {
     found: Mutex<Vec<Receiver>>,
+    pc: Arc<Mutex<PcSound>>,
+}
+
+/// The PC's own speakers while mirroring.
+#[derive(Default)]
+struct PcSound {
+    /// The output whose sound is being captured; only that one may be muted.
+    captured: Option<String>,
+    /// Held while it is muted.
+    muted: Option<lorikeet_audio::Muted>,
+    /// Unplugged before they could be unmuted: tried again at the next change.
+    stuck: Vec<lorikeet_audio::Muted>,
+}
+
+impl PcSound {
+    fn set(&mut self, mute: bool) {
+        self.stuck = std::mem::take(&mut self.stuck)
+            .into_iter()
+            .filter_map(|m| m.unmute().err())
+            .collect();
+        match &self.captured {
+            Some(id) if mute => {
+                if self.muted.is_none() {
+                    self.muted = lorikeet_audio::mute_output(id);
+                }
+            }
+            _ => self
+                .stuck
+                .extend(self.muted.take().and_then(|m| m.unmute().err())),
+        }
+    }
+
+    /// The capture ended: a muted PC would now mean no sound anywhere.
+    fn lost(&mut self) {
+        self.captured = None;
+        self.set(false);
+    }
 }
 
 /// The receiver with exactly this device id. The GUI only ever passes ids it listed, so a
@@ -123,6 +162,10 @@ impl Backend for Real {
         }
     }
 
+    fn set_pc_muted(&self, muted: bool) {
+        lock(&self.pc).set(muted);
+    }
+
     async fn mirror(&self, id: &str, job: Job, stop: oneshot::Receiver<()>) -> Result<(), String> {
         let r = self.lookup(id).await?;
         let creds = KeyringStore.load(&r.id).ok_or("not_paired")?;
@@ -157,17 +200,32 @@ impl Backend for Real {
             let (controls, connected) = (controls.clone(), connected.clone());
             move || controls.paused() || !connected.load(Relaxed)
         };
-        let ready = move || {
-            connected.store(true, Relaxed);
-            ready()
+        // The captured output; emptied if the capture ends.
+        let heard = Arc::new(Mutex::new(None::<String>));
+        let ready = {
+            let (pc, heard) = (self.pc.clone(), heard.clone());
+            move |receiver_takes_sound: bool| {
+                connected.store(true, Relaxed);
+                let captured = lock(&heard).clone().filter(|_| receiver_takes_sound);
+                let hears = captured.is_some();
+                lock(&pc).captured = captured;
+                ready(hears)
+            }
         };
         let o = open(&source, &settings, cursor, &device, paused.clone()).await?;
         info(o.info);
         let (sound_tx, audio) = mpsc::channel(64);
         let (file_sound, switched) = mpsc::channel(2);
         // No loopback: silence is sent.
-        let system = lorikeet_audio::start_loopback().ok();
-        tauri::async_runtime::spawn(mix(system, switched, sound_tx));
+        let system = lorikeet_audio::start_loopback_on().ok().map(|(rx, id)| {
+            *lock(&heard) = Some(id);
+            rx
+        });
+        let pc = self.pc.clone();
+        tauri::async_runtime::spawn(mix(system, switched, sound_tx, move || {
+            lock(&heard).take();
+            lock(&pc).lost();
+        }));
         let _ = file_sound.send(o.audio).await;
         let video = Video {
             encoder,
@@ -266,6 +324,7 @@ async fn mix(
     mut system: Option<mpsc::Receiver<PcmChunk>>,
     mut switch: mpsc::Receiver<Option<mpsc::Receiver<PcmChunk>>>,
     out: mpsc::Sender<PcmChunk>,
+    system_lost: impl FnOnce(),
 ) {
     async fn next(rx: Option<&mut mpsc::Receiver<PcmChunk>>) -> Option<PcmChunk> {
         match rx {
@@ -273,6 +332,7 @@ async fn mix(
             None => std::future::pending().await,
         }
     }
+    let mut system_lost = Some(system_lost);
     // Outer: a file is the source. Inner: it still has sound.
     let mut file: Option<Option<mpsc::Receiver<PcmChunk>>> = None;
     loop {
@@ -285,6 +345,9 @@ async fn mix(
             c = next(system.as_mut()) => {
                 if c.is_none() {
                     system = None;
+                    if let Some(lost) = system_lost.take() {
+                        lost();
+                    }
                 }
                 c.filter(|_| file.is_none())
             }
@@ -814,6 +877,11 @@ pub fn run() {
                 low_memory(&w, true); // starts hidden
                 let w2 = w.clone();
                 w.on_window_event(move |e| {
+                    // Alt+F4 hides: closing would end the app without unmuting the PC.
+                    if let WindowEvent::CloseRequested { api, .. } = e {
+                        api.prevent_close();
+                        hide_popup(&w2);
+                    }
                     if let WindowEvent::Focused(false) = e {
                         if PICKING.load(Relaxed) || !w2.state::<C>().settings().auto_hide {
                             return;
@@ -826,8 +894,14 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Lorikeet");
+        .build(tauri::generate_context!())
+        .expect("error while running Lorikeet")
+        .run(|app, e| {
+            // Also Windows shutting down or signing out: give the PC its speakers back.
+            if let RunEvent::Exit = e {
+                tauri::async_runtime::block_on(app.state::<C>().stop_mirror());
+            }
+        });
 }
 
 #[cfg(test)]
@@ -846,7 +920,7 @@ mod tests {
         let (system, system_rx) = mpsc::channel(8);
         let (switch, switched) = mpsc::channel(1);
         let (out, mut heard) = mpsc::channel(8);
-        tokio::spawn(mix(Some(system_rx), switched, out));
+        tokio::spawn(mix(Some(system_rx), switched, out, || {}));
         // Lets the mixer handle what was sent before the next thing is.
         let settle = || tokio::time::sleep(Duration::from_millis(50));
 
@@ -871,5 +945,21 @@ mod tests {
         settle().await;
         system.send(chunk(3)).await.unwrap();
         assert_eq!(heard.recv().await.unwrap().samples[0], 3);
+    }
+
+    #[tokio::test]
+    async fn a_lost_system_capture_is_reported() {
+        let (system, system_rx) = mpsc::channel(1);
+        let (_switch, switched) = mpsc::channel(1);
+        let (out, _heard) = mpsc::channel(1);
+        let (lost, told) = oneshot::channel();
+        tokio::spawn(mix(Some(system_rx), switched, out, move || {
+            let _ = lost.send(());
+        }));
+        drop(system);
+        tokio::time::timeout(Duration::from_secs(1), told)
+            .await
+            .expect("told")
+            .unwrap();
     }
 }

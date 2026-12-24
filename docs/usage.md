@@ -10,7 +10,9 @@ The popup has two tabs, **Send** (your screen to an Apple TV) and **Receive** (a
 
 **Header.** The logo is the status light: dim waves when idle, animated while connecting, fully lit while the TV shows the picture. Next to it: what is shared and a status line.
 
-**Bottom bar.** Start or Stop; Pause/Resume (frozen picture, silent audio, session stays up); show mouse pointer; share audio. Below it, a volume slider and mute for the sound on the TV.
+**Bottom bar.** Start or Stop; Pause/Resume (frozen picture, silent audio, session stays up); show mouse pointer; **Sound: Apple TV / PC**. Below it, a volume slider and mute for the sound on the TV.
+
+**Sound** says where you hear it. **Apple TV** (default): the TV plays it and the PC's speakers are muted while streaming; Stop, Pause and Quit give them back. A PC you had muted yourself stays muted. **PC**: the PC plays it and the TV is silent. If Lorikeet crashes or is killed while streaming, or the muted device is unplugged and Lorikeet closes before it returns, unmute it by hand.
 
 **Share** (what to send)
 
@@ -30,7 +32,7 @@ While streaming, the bottom bar shows the configured fps and bitrate (targets, n
 
 ## Playing a media file
 
-Pick **Media file…**, choose a file, press Start (or pick it while streaming). The TV shows the file, not your desktop, and you can keep using the PC. Pause pauses the file. It plays once and stays on its last picture; there is no seek bar. Sound needs the audio button on. Which formats play depends on the codecs Windows has (MP4 with H.264 and AAC always works).
+Pick **Media file…**, choose a file, press Start (or pick it while streaming). The TV shows the file, not your desktop, and you can keep using the PC. Pause pauses the file. It plays once and stays on its last picture; there is no seek bar. The file's sound needs **Sound** set to Apple TV; the PC is not muted for a file. Which formats play depends on the codecs Windows has (MP4 with H.264 and AAC always works).
 
 ## Extending the desktop
 
@@ -61,7 +63,7 @@ All settings are saved to `settings.json` in the app config folder (Tauri's `app
 | Quality | `low` 720p, `balanced` 1080p (default), `high` 1080p at a higher bitrate | next start |
 | Frames per second | 30 (default) or 60 | next start |
 | Bitrate | Auto (default) or manual 1000 to 50000 kbit/s | next start |
-| Share audio | on | live |
+| Sound | Apple TV (default) or PC | live |
 | Show mouse pointer | on | live |
 | Volume / mute | 100 / off | live |
 | Remember last source and device | on (a remembered window is never restored) | |

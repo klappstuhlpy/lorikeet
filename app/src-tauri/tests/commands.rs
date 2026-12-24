@@ -19,9 +19,16 @@ struct Fake {
     /// What the mirror was told, in order.
     seen: Arc<Mutex<Vec<String>>>,
     controls: Mutex<Option<Arc<Controls>>>,
+    /// Every `set_pc_muted` call.
+    pc: Arc<Mutex<Vec<bool>>>,
+    /// The TV gets no sound (old receiver, or the PC sound cannot be captured).
+    deaf: bool,
 }
 
 impl Backend for Fake {
+    fn set_pc_muted(&self, muted: bool) {
+        self.pc.lock().unwrap().push(muted);
+    }
     async fn discover(&self) -> Vec<ReceiverDto> {
         vec![ReceiverDto {
             id: "AA".into(),
@@ -68,7 +75,7 @@ impl Backend for Fake {
             .push(format!("start {:?}", job.source));
         *self.controls.lock().unwrap() = Some(job.controls.clone());
         info(&job.source);
-        (job.ready)();
+        (job.ready)(!self.deaf);
         let end = tokio::time::sleep(self.vanish_after.unwrap_or(Duration::from_secs(3600)));
         tokio::pin!(end);
         loop {
@@ -512,4 +519,62 @@ fn language_setting_survives_and_tolerates_unknown_values() {
         (Language::System, 5),
         "only the language is reset"
     );
+}
+
+#[tokio::test]
+async fn the_pc_is_muted_only_while_the_tv_plays_its_sound() {
+    let (c, _) = ctl(paired());
+    let pc = c.backend().pc.clone();
+    let seen = || pc.lock().unwrap().clone();
+    c.start_mirror("AA", None).await.unwrap();
+    wait(&c, "streaming").await;
+    assert_eq!(seen(), [true]);
+    c.set_volume(40);
+    c.set_mute(true); // mutes the TV, not the choice of where sound goes
+    assert_eq!(seen(), [true], "told only about changes");
+    c.pause_mirror(true).unwrap();
+    c.pause_mirror(false).unwrap();
+    assert_eq!(seen(), [true, false, true]);
+    let to = |share_audio| Settings {
+        share_audio,
+        ..c.settings()
+    };
+    c.set_settings(to(false)).unwrap();
+    c.set_settings(to(true)).unwrap();
+    assert_eq!(seen(), [true, false, true, false, true]);
+    c.set_source(Source::File {
+        path: "a.mp4".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen().last(), Some(&false), "a file leaves the PC alone");
+    c.set_source(Source::Audio).await.unwrap();
+    assert_eq!(seen().last(), Some(&true));
+    c.stop_mirror().await;
+    assert_eq!(seen().last(), Some(&false));
+}
+
+#[tokio::test]
+async fn the_pc_is_unmuted_when_the_receiver_vanishes() {
+    let (c, _) = ctl(Fake {
+        vanish_after: Some(Duration::from_millis(50)),
+        ..paired()
+    });
+    c.start_mirror("AA", None).await.unwrap();
+    wait(&c, "error:receiver_disconnected").await;
+    assert_eq!(*c.backend().pc.lock().unwrap(), [true, false]);
+}
+
+#[tokio::test]
+async fn the_pc_stays_audible_when_the_tv_gets_no_sound() {
+    let (c, _) = ctl(Fake {
+        deaf: true,
+        ..paired()
+    });
+    c.start_mirror("AA", None).await.unwrap();
+    wait(&c, "streaming").await;
+    c.pause_mirror(true).unwrap();
+    c.pause_mirror(false).unwrap();
+    c.stop_mirror().await;
+    assert!(c.backend().pc.lock().unwrap().is_empty());
 }

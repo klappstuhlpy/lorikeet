@@ -43,7 +43,7 @@ The TV forgot this PC (reset, or removed under its AirPlay settings), or the sto
 
 - Lorikeet sends what Windows plays through the default output device (WASAPI loopback). If nothing plays, silence is sent.
 - If no audio device could be opened, the CLI says `no system audio (...); sending silence`.
-- Check "Share audio" and the volume slider in the popup; volume is applied inside Lorikeet, so the TV's own volume is a separate control.
+- Check that **Sound** is set to Apple TV, and the volume slider in the popup; volume is applied inside Lorikeet, so the TV's own volume is a separate control.
 - Check the TV or its connected speakers are not muted.
 - Audio is only set up on tvOS 17+ style receivers.
 

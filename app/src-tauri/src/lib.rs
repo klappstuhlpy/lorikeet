@@ -78,8 +78,8 @@ pub struct Job {
     /// Pause and volume, read continuously.
     pub controls: Arc<Controls>,
     pub live: mpsc::UnboundedReceiver<Live>,
-    /// Call once streaming.
-    pub ready: Box<dyn FnOnce() + Send>,
+    /// Call once streaming, saying whether the TV gets the PC's sound.
+    pub ready: Box<dyn FnOnce(bool) + Send>,
     /// Call with every source that starts being shared.
     pub info: Arc<dyn Fn(MirrorInfo) + Send + Sync>,
 }
@@ -97,9 +97,15 @@ pub trait Backend: Send + Sync + 'static {
         job: Job,
         stop: oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<(), String>> + Send;
+    /// Silences (or gives back) the PC's own speakers. Called only when the wish changes.
+    fn set_pc_muted(&self, muted: bool);
 }
 
 struct Inner {
+    /// The running mirror delivers the PC's sound to the TV.
+    tv_hears: bool,
+    /// The last `set_pc_muted` wish.
+    pc_muted: bool,
     state: String,
     /// Bumped on every start/stop so a finished stale task cannot overwrite the state.
     gen: u64,
@@ -130,9 +136,23 @@ struct Shared<B> {
     inner: Mutex<Inner>,
 }
 
-impl<B> Shared<B> {
+impl<B: Backend> Shared<B> {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The PC is silent while the TV plays its sound. A media file has its own sound, so the
+    /// PC is left to the user then.
+    fn sync_pc(&self, i: &mut Inner) {
+        let want = i.state == "streaming"
+            && i.tv_hears
+            && !self.controls.paused()
+            && i.settings.share_audio
+            && !matches!(i.source, Source::File { .. });
+        if want != i.pc_muted {
+            i.pc_muted = want;
+            self.backend.set_pc_muted(want);
+        }
     }
 
     fn set_locked(&self, i: &mut Inner, s: &str) {
@@ -142,6 +162,7 @@ impl<B> Shared<B> {
             if s != "streaming" {
                 self.controls.set_paused(false);
             }
+            self.sync_pc(i);
         }
     }
 
@@ -162,10 +183,12 @@ impl<B> Shared<B> {
                 let _ = tx.send(Live::Cursor(new.show_cursor));
             }
         }
-        if new == i.settings {
+        let changed = new != i.settings;
+        i.settings = new;
+        self.sync_pc(i); // also after a source change that leaves the settings as they are
+        if !changed {
             return Ok(());
         }
-        i.settings = new;
         match &self.file {
             Some(f) => i
                 .settings
@@ -215,6 +238,8 @@ impl<B: Backend> Controller<B> {
         let controls = Arc::new(Controls::default());
         controls.set_gain(settings.gain());
         let inner = Inner {
+            pc_muted: false,
+            tv_hears: false,
             state: "idle".into(),
             gen: 0,
             source: settings
@@ -294,6 +319,7 @@ impl<B: Backend> Controller<B> {
             return Err("not_mirroring".into());
         }
         self.s.controls.set_paused(on);
+        self.s.sync_pc(&mut i);
         if let Some(info) = i.info.clone() {
             self.s.emit_info(&mut i, info);
         }
@@ -445,7 +471,13 @@ async fn run<B: Backend>(
             settings: i.settings.clone(),
             controls: s.controls.clone(),
             live,
-            ready: Box::new(move || s2.set(gen, "streaming")),
+            ready: Box::new(move |hears| {
+                let mut i = s2.lock();
+                if i.gen == gen {
+                    i.tv_hears = hears;
+                    s2.set_locked(&mut i, "streaming");
+                }
+            }),
             info: Arc::new(move |info| {
                 let mut i = s3.lock();
                 if i.gen == gen {

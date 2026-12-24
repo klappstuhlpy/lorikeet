@@ -371,7 +371,7 @@ async fn pause_source_switch_and_source_end_keep_one_session() {
             OPTS,
             live,
             never,
-            || {}
+            |_| {}
         ),
         driver
     );
@@ -442,10 +442,47 @@ async fn switches_from_black_to_a_real_monitor() {
             OPTS,
             live,
             stop,
-            || {}
+            |_| {}
         ),
         driver
     );
     assert!(res.is_ok(), "{res:?}");
     assert_eq!(f.stats().decrypted_frames, f.stats().video_frames);
+}
+
+/// The GUI mutes the PC only for a receiver that actually gets the sound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connected_reports_whether_the_receiver_takes_sound() {
+    for core_utils in [true, false] {
+        let f = FakeReceiver::start(FakeOptions {
+            core_utils,
+            ..FakeOptions::default()
+        })
+        .await;
+        let Some((v, _feed)) = video(1) else { return };
+        let live = Live {
+            controls: Default::default(),
+            sources: mpsc::channel(1).1,
+        };
+        let (stop_tx, stop) = oneshot::channel::<()>();
+        let mut told = None;
+        let res = mirror_notify(
+            &f.receiver,
+            &f.credentials,
+            v,
+            None,
+            OPTS,
+            live,
+            async {
+                let _ = stop.await;
+            },
+            |sound| {
+                told = Some(sound);
+                let _ = stop_tx.send(());
+            },
+        )
+        .await;
+        assert!(res.is_ok(), "{res:?}");
+        assert_eq!(told, Some(core_utils));
+    }
 }
