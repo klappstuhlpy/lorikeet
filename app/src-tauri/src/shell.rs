@@ -45,6 +45,10 @@ const WIDTH: f64 = 360.0;
 #[derive(Default)]
 pub struct Real {
     found: Mutex<Vec<Receiver>>,
+    /// Held while the PC's speakers are muted for the TV.
+    muted: Mutex<Option<lorikeet_audio::Muted>>,
+    /// The system sound is being captured; without it, muting the PC would leave no sound at all.
+    loopback: AtomicBool,
 }
 
 /// The receiver with exactly this device id. The GUI only ever passes ids it listed, so a
@@ -123,6 +127,15 @@ impl Backend for Real {
         }
     }
 
+    fn set_pc_muted(&self, muted: bool) {
+        let mut held = lock(&self.muted);
+        *held = if muted && self.loopback.load(Relaxed) {
+            held.take().or_else(lorikeet_audio::mute_output)
+        } else {
+            None // dropping it unmutes
+        };
+    }
+
     async fn mirror(&self, id: &str, job: Job, stop: oneshot::Receiver<()>) -> Result<(), String> {
         let r = self.lookup(id).await?;
         let creds = KeyringStore.load(&r.id).ok_or("not_paired")?;
@@ -167,6 +180,7 @@ impl Backend for Real {
         let (file_sound, switched) = mpsc::channel(2);
         // No loopback: silence is sent.
         let system = lorikeet_audio::start_loopback().ok();
+        self.loopback.store(system.is_some(), Relaxed);
         tauri::async_runtime::spawn(mix(system, switched, sound_tx));
         let _ = file_sound.send(o.audio).await;
         let video = Video {

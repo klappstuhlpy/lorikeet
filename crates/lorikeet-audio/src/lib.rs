@@ -85,3 +85,7 @@ fn padded_frame(pcm: &[i16]) -> Result<[i16; ALAC_FRAME_SAMPLES * 2], AudioError
 mod loopback;
 #[cfg(windows)]
 pub use loopback::start_loopback;
+#[cfg(windows)]
+mod mute;
+#[cfg(windows)]
+pub use mute::{mute_output, Muted};
