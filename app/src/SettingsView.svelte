@@ -65,7 +65,7 @@
 <section aria-labelledby="s-sharing">
   <h2 id="s-sharing">{$t("settings.sharing")}</h2>
   <div class="group">
-    {@render toggle($t("transport.audio"), "share_audio")}
+    {@render choice($t("transport.audio"), "share_audio", [[true, $t("audio.tv")], [false, $t("audio.pc")]])}
     {@render toggle($t("transport.cursor"), "show_cursor")}
     {@render toggle($t("settings.remember"), "remember")}
   </div>

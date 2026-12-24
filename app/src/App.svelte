@@ -348,8 +348,8 @@
           <button class="icon-btn tog" aria-label={$t("transport.cursor")} title={$t("transport.cursor")} aria-pressed={!!settings?.show_cursor} onclick={() => save({ show_cursor: !settings?.show_cursor })}>
             <Icon name="cursor" />
           </button>
-          <button class="icon-btn tog" aria-label={$t("transport.audio")} title={$t("transport.audio")} aria-pressed={!!settings?.share_audio} onclick={() => save({ share_audio: !settings?.share_audio })}>
-            <Icon name="audio" />
+          <button class="icon-btn" aria-label={`${$t("transport.audio")}: ${$t(settings?.share_audio ? "audio.tv" : "audio.pc")}`} title={`${$t("transport.audio")}: ${$t(settings?.share_audio ? "audio.tv" : "audio.pc")}`} onclick={() => save({ share_audio: !settings?.share_audio })}>
+            <Icon name={settings?.share_audio ? "tv" : "display"} />
           </button>
         </div>
 
