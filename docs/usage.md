@@ -12,7 +12,7 @@ The popup has two tabs, **Send** (your screen to an Apple TV) and **Receive** (a
 
 **Bottom bar.** Start or Stop; Pause/Resume (frozen picture, silent audio, session stays up); show mouse pointer; **Sound: Apple TV / PC**. Below it, a volume slider and mute for the sound on the TV.
 
-**Sound** says where you hear it. **Apple TV** (default): the TV plays it and the PC's speakers are muted while streaming; Stop, Pause and Quit give them back. A PC you had muted yourself stays muted. **PC**: the PC plays it and the TV is silent. If Lorikeet crashes or is killed while streaming, unmute the PC by hand.
+**Sound** says where you hear it. **Apple TV** (default): the TV plays it and the PC's speakers are muted while streaming; Stop, Pause and Quit give them back. A PC you had muted yourself stays muted. **PC**: the PC plays it and the TV is silent. If Lorikeet crashes or is killed while streaming, or the muted device is unplugged and Lorikeet closes before it returns, unmute it by hand.
 
 **Share** (what to send)
 

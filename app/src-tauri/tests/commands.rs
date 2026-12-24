@@ -21,6 +21,8 @@ struct Fake {
     controls: Mutex<Option<Arc<Controls>>>,
     /// Every `set_pc_muted` call.
     pc: Arc<Mutex<Vec<bool>>>,
+    /// The TV gets no sound (old receiver, or the PC sound cannot be captured).
+    deaf: bool,
 }
 
 impl Backend for Fake {
@@ -73,7 +75,7 @@ impl Backend for Fake {
             .push(format!("start {:?}", job.source));
         *self.controls.lock().unwrap() = Some(job.controls.clone());
         info(&job.source);
-        (job.ready)();
+        (job.ready)(!self.deaf);
         let end = tokio::time::sleep(self.vanish_after.unwrap_or(Duration::from_secs(3600)));
         tokio::pin!(end);
         loop {
@@ -561,4 +563,18 @@ async fn the_pc_is_unmuted_when_the_receiver_vanishes() {
     c.start_mirror("AA", None).await.unwrap();
     wait(&c, "error:receiver_disconnected").await;
     assert_eq!(*c.backend().pc.lock().unwrap(), [true, false]);
+}
+
+#[tokio::test]
+async fn the_pc_stays_audible_when_the_tv_gets_no_sound() {
+    let (c, _) = ctl(Fake {
+        deaf: true,
+        ..paired()
+    });
+    c.start_mirror("AA", None).await.unwrap();
+    wait(&c, "streaming").await;
+    c.pause_mirror(true).unwrap();
+    c.pause_mirror(false).unwrap();
+    c.stop_mirror().await;
+    assert!(c.backend().pc.lock().unwrap().is_empty());
 }

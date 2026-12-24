@@ -669,6 +669,11 @@ impl Session {
     /// One ALAC frame (352 stereo samples at 44.1 kHz), sent as ChaCha20-Poly1305 RTP to the
     /// screen-audio stream, with a time-announce (sync) packet every second. `captured`: when
     /// its first sample was heard on this PC.
+    /// The receiver set up screen audio; without it [`Session::send_audio`] is refused.
+    pub fn has_audio(&self) -> bool {
+        self.audio.is_some()
+    }
+
     pub async fn send_audio(&mut self, alac: &[u8], captured: Instant) -> Result<(), AirPlayError> {
         if alac.is_empty() || alac.len() > MAX_AUDIO_PAYLOAD {
             return Err(AirPlayError::Invalid(

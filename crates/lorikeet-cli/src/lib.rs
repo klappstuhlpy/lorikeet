@@ -230,10 +230,11 @@ pub async fn mirror(
         controls: Arc::default(),
         sources: mpsc::channel(1).1,
     };
-    mirror_notify(r, creds, video, audio, opts, live, stop, || {}).await
+    mirror_notify(r, creds, video, audio, opts, live, stop, |_| {}).await
 }
 
-/// [`mirror`], calling `connected` once the session is established (the GUI's "streaming")
+/// [`mirror`], calling `connected` once the session is established (the GUI's "streaming"),
+/// with whether the receiver takes screen audio,
 /// and obeying `live`.
 #[allow(clippy::too_many_arguments)]
 pub async fn mirror_notify(
@@ -244,7 +245,7 @@ pub async fn mirror_notify(
     opts: SendOptions,
     mut live: Live,
     stop: impl Future<Output = ()>,
-    connected: impl FnOnce(),
+    connected: impl FnOnce(bool),
 ) -> Result<(), SendError> {
     let Video {
         encoder,
@@ -288,7 +289,7 @@ pub async fn mirror_notify(
         })?,
     };
     log::debug!("session established");
-    connected();
+    connected(session.has_audio());
     let mut v = VideoState::new(encoder, opts);
     let mut a = AudioPump {
         verbatim: opts.verbatim_alac,

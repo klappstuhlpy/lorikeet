@@ -78,8 +78,8 @@ pub struct Job {
     /// Pause and volume, read continuously.
     pub controls: Arc<Controls>,
     pub live: mpsc::UnboundedReceiver<Live>,
-    /// Call once streaming.
-    pub ready: Box<dyn FnOnce() + Send>,
+    /// Call once streaming, saying whether the TV gets the PC's sound.
+    pub ready: Box<dyn FnOnce(bool) + Send>,
     /// Call with every source that starts being shared.
     pub info: Arc<dyn Fn(MirrorInfo) + Send + Sync>,
 }
@@ -102,6 +102,8 @@ pub trait Backend: Send + Sync + 'static {
 }
 
 struct Inner {
+    /// The running mirror delivers the PC's sound to the TV.
+    tv_hears: bool,
     /// The last `set_pc_muted` wish.
     pc_muted: bool,
     state: String,
@@ -143,6 +145,7 @@ impl<B: Backend> Shared<B> {
     /// PC is left to the user then.
     fn sync_pc(&self, i: &mut Inner) {
         let want = i.state == "streaming"
+            && i.tv_hears
             && !self.controls.paused()
             && i.settings.share_audio
             && !matches!(i.source, Source::File { .. });
@@ -236,6 +239,7 @@ impl<B: Backend> Controller<B> {
         controls.set_gain(settings.gain());
         let inner = Inner {
             pc_muted: false,
+            tv_hears: false,
             state: "idle".into(),
             gen: 0,
             source: settings
@@ -467,7 +471,13 @@ async fn run<B: Backend>(
             settings: i.settings.clone(),
             controls: s.controls.clone(),
             live,
-            ready: Box::new(move || s2.set(gen, "streaming")),
+            ready: Box::new(move |hears| {
+                let mut i = s2.lock();
+                if i.gen == gen {
+                    i.tv_hears = hears;
+                    s2.set_locked(&mut i, "streaming");
+                }
+            }),
             info: Arc::new(move |info| {
                 let mut i = s3.lock();
                 if i.gen == gen {

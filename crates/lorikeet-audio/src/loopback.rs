@@ -44,6 +44,11 @@ struct Format {
 /// No chunks are produced while nothing is playing (WASAPI loopback limitation); see
 /// [`PcmChunk::silence`]. Dropping the receiver stops the capture thread.
 pub fn start_loopback() -> Result<mpsc::Receiver<PcmChunk>, AudioError> {
+    start_loopback_on().map(|(rx, _)| rx)
+}
+
+/// [`start_loopback`], also naming the output that is captured, for [`crate::mute_output`].
+pub fn start_loopback_on() -> Result<(mpsc::Receiver<PcmChunk>, String), AudioError> {
     let (tx, rx) = mpsc::channel(64);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -61,19 +66,22 @@ pub fn start_loopback() -> Result<mpsc::Receiver<PcmChunk>, AudioError> {
             unsafe { CoUninitialize() };
         })
         .map_err(dev("spawn"))?;
-    ready_rx
+    let id = ready_rx
         .recv()
         .map_err(|_| AudioError::Device("capture thread died".into()))??;
-    Ok(rx)
+    Ok((rx, id))
 }
 
 /// # Safety
 /// COM must be initialised on the calling thread.
-unsafe fn run(tx: mpsc::Sender<PcmChunk>, ready: std::sync::mpsc::Sender<Result<(), AudioError>>) {
+unsafe fn run(
+    tx: mpsc::Sender<PcmChunk>,
+    ready: std::sync::mpsc::Sender<Result<String, AudioError>>,
+) {
     // SAFETY: caller guarantees COM init.
     match unsafe { open() } {
-        Ok((client, capture, event, fmt)) => {
-            let _ = ready.send(Ok(()));
+        Ok((client, capture, event, fmt, id)) => {
+            let _ = ready.send(Ok(id));
             // SAFETY: objects were created on this thread and stay on it.
             unsafe { pump(&client, &capture, event, fmt, &tx) };
             // SAFETY: client is valid until dropped at end of scope.
@@ -85,7 +93,9 @@ unsafe fn run(tx: mpsc::Sender<PcmChunk>, ready: std::sync::mpsc::Sender<Result<
     }
 }
 
-unsafe fn open() -> Result<(IAudioClient, IAudioCaptureClient, HANDLE, Format), AudioError> {
+type Opened = (IAudioClient, IAudioCaptureClient, HANDLE, Format, String);
+
+unsafe fn open() -> Result<Opened, AudioError> {
     // SAFETY: COM initialised by caller; all calls below are plain COM method calls on
     // interfaces we just obtained, and the mix-format pointer is freed after use.
     unsafe {
@@ -121,7 +131,8 @@ unsafe fn open() -> Result<(IAudioClient, IAudioCaptureClient, HANDLE, Format), 
             .map_err(dev("SetEventHandle"))?;
         let capture: IAudioCaptureClient = client.GetService().map_err(dev("GetService"))?;
         client.Start().map_err(dev("Start"))?;
-        Ok((client, capture, event, fmt))
+        let id = crate::mute::id_of(&device).map_err(dev("device id"))?;
+        Ok((client, capture, event, fmt, id))
     }
 }
 
