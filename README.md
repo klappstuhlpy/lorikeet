@@ -6,7 +6,7 @@
 or mirror an iPhone or iPad to your PC. <a href="README.de.md">Deutsch</a><br>
 Free, open source, no account, no telemetry.</p>
 
-> **Status: early (0.1.1).** Tried by the maintainer on one PC with one Apple TV 4K (tvOS 27.2.1) and an iPhone; expect rough edges elsewhere. Details: [docs/compatibility.md](docs/compatibility.md).
+> **Status: early (0.2.0).** Tried by the maintainer on one PC with one Apple TV 4K (tvOS 27.2.1) and an iPhone; expect rough edges elsewhere. Details: [docs/compatibility.md](docs/compatibility.md).
 
 Lorikeet is a GPL-3.0-or-later alternative to AirParrot, written in Rust with a Tauri 2 and Svelte tray app.
 
